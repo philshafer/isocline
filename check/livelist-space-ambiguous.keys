@@ -1,0 +1,21 @@
+# livelist-space-ambiguous.keys -- regression test for accept-on-space
+# (ic_enable_completion_accept_on_space()) when the word just typed is
+# genuinely ambiguous: several candidates share only what's already on
+# the line, so there's nothing further to extend.  Previously the
+# space keystroke was silently swallowed (edit_complete_live_prefix()
+# always closed the list and returned false, and the dispatcher only
+# inserted the space when it returned true) -- the user saw no
+# completion, no list, and no sign the key had even been seen.  Now a
+# genuinely ambiguous prefix opens the list instead, the same way "?"
+# or ALT-? would.
+#
+# "show" matches all nine fake candidates and none of them can be
+# extended beyond the shared "show " prefix, so pressing SPACE here
+# must reveal the full list rather than do nothing.
+i 2
++ show
+k SPACE
+w 20
+k ENTER
+w 20
+q
