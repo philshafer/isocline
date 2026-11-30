@@ -32,7 +32,12 @@ static void edit_history_at(ic_env_t* env, editor_t* eb, int ofs )
     else {
       eb->pos = sbuf_len(eb->input);    // at end of last line when scrolling down
     }
-    edit_refresh(env, eb);
+    // the whole line just changed out from under any live completion
+    // list/hint computed for the old text, so close it rather than
+    // render stale rows against the new input
+    eb->list_open = false;
+    eb->list_selected = -1;
+    if (env->complete_live_list) edit_refresh_hint(env, eb); else edit_refresh(env, eb);
   }
 }
 

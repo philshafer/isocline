@@ -296,6 +296,33 @@ ic_public bool ic_enable_multiline_indent(bool enable) {
   return !prev;
 }
 
+ic_public bool ic_enable_wrap_marker(bool enable) {
+  ic_env_t* env = ic_get_env(); if (env==NULL) return false;
+  bool prev = env->no_wrap_marker;
+  env->no_wrap_marker = !enable;
+  return !prev;
+}
+
+ic_public bool ic_enable_wrap_word_boundary(bool enable) {
+  ic_env_t* env = ic_get_env(); if (env==NULL) return false;
+  bool prev = env->wrap_word_boundary;
+  env->wrap_word_boundary = enable;
+  return prev;
+}
+
+ic_public void ic_set_wrap_boundary_chars(const char* chars) {
+  ic_env_t* env = ic_get_env(); if (env==NULL) return;
+  mem_free(env->mem, env->wrap_boundary_chars);
+  env->wrap_boundary_chars = NULL;
+  if (chars != NULL && ic_strlen(chars) > 0) {
+    env->wrap_boundary_chars = mem_strdup(env->mem, chars);
+  }
+}
+
+ic_private const char* ic_env_get_wrap_boundary_chars(ic_env_t* env) {
+  return (env->wrap_boundary_chars == NULL ? " " : env->wrap_boundary_chars);
+}
+
 ic_public bool ic_enable_hint(bool enable) {
   ic_env_t* env = ic_get_env(); if (env==NULL) return false;
   bool prev = env->no_hint;
@@ -555,6 +582,7 @@ static void ic_env_free(ic_env_t* env) {
   mem_free(env->mem,env->prompt_marker);
   mem_free(env->mem, env->match_braces);
   mem_free(env->mem, env->auto_braces);
+  mem_free(env->mem, env->wrap_boundary_chars);
   env->prompt_marker = NULL;
 
   // and deallocate ourselves

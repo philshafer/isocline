@@ -426,6 +426,22 @@ bool ic_inverse_selection( bool enable );
 /// Returns the previous setting.
 bool ic_enable_multiline_indent(bool enable);
 
+/// Disable or enable the marker shown when a line is hard-wrapped in the
+/// middle of a word (enabled by default).
+/// Returns the previous setting.
+bool ic_enable_wrap_marker(bool enable);
+
+/// Enable or disable wrapping at a word boundary instead of in the middle
+/// of a word (disabled by default). A single word longer than the
+/// terminal width still wraps in the middle, as usual.
+/// Returns the previous setting.
+bool ic_enable_wrap_word_boundary(bool enable);
+
+/// Set the characters considered word-wrap boundaries by
+/// `ic_enable_wrap_word_boundary`.
+/// Pass \a NULL for the default, a single space (`" "`).
+void ic_set_wrap_boundary_chars(const char* chars);
+
 /// Disable or enable display of short help messages for history search etc.
 /// (full help is always dispayed when pressing F1 regardless of this setting)
 /// @returns the previous setting.

@@ -88,23 +88,34 @@ typedef struct rowcol_s {
   bool    last_on_row;
 } rowcol_t;
 
-// find row/col position
-ic_private ssize_t sbuf_get_pos_at_rc( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw, 
-                                       ssize_t row, ssize_t col );
-// get row/col for a given position
-ic_private ssize_t sbuf_get_rc_at_pos( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw, 
-                                       ssize_t pos, rowcol_t* rc );
+// how a displayed row ended
+typedef enum rowend_e {
+  IC_ROWEND_NONE,       // end of the buffer, or an explicit newline
+  IC_ROWEND_WRAP_CHAR,  // hard wrap, mid-word (may show a wrap marker)
+  IC_ROWEND_WRAP_WORD,  // wrapped at a word boundary (the boundary is elided)
+} rowend_t;
 
-ic_private ssize_t sbuf_get_wrapped_rc_at_pos( stringbuf_t* sbuf, ssize_t termw, ssize_t newtermw, ssize_t promptw, ssize_t cpromptw, 
-                                       ssize_t pos, rowcol_t* rc );
-                                       
+// find row/col position
+ic_private ssize_t sbuf_get_pos_at_rc( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw,
+                                       ssize_t row, ssize_t col,
+                                       bool word_boundary, const char* boundary_chars );
+// get row/col for a given position
+ic_private ssize_t sbuf_get_rc_at_pos( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw,
+                                       ssize_t pos, rowcol_t* rc,
+                                       bool word_boundary, const char* boundary_chars );
+
+ic_private ssize_t sbuf_get_wrapped_rc_at_pos( stringbuf_t* sbuf, ssize_t termw, ssize_t newtermw, ssize_t promptw, ssize_t cpromptw,
+                                       ssize_t pos, rowcol_t* rc,
+                                       bool word_boundary, const char* boundary_chars );
+
 // row iteration
 typedef bool (row_fun_t)(const char* s,
-                          ssize_t row, ssize_t row_start, ssize_t row_len, 
+                          ssize_t row, ssize_t row_start, ssize_t row_len,
                           ssize_t startw, // prompt width
-                          bool is_wrap, const void* arg, void* res);
+                          rowend_t wrap, const void* arg, void* res);
 
-ic_private ssize_t sbuf_for_each_row( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw, 
+ic_private ssize_t sbuf_for_each_row( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw,
+                                      bool word_boundary, const char* boundary_chars,
                                       row_fun_t* fun, void* arg, void* res );
 
 

@@ -50,10 +50,24 @@ static bool edit_complete(ic_env_t* env, editor_t* eb, ssize_t idx) {
 static bool edit_complete_live_selected(ic_env_t* env, editor_t* eb) {
   if (eb->list_count <= 0 || eb->list_selected < 0) return false;
   ssize_t idx = completions_count_info(env->completions) + eb->list_selected;
+
+  // a single, explicitly selected candidate is always a complete, concrete
+  // word -- never a still-ambiguous shared prefix -- so, unless it already
+  // ends in its own separator (a directory's trailing "/", say), a space
+  // belongs after it, same as TAB's single-match case in
+  // edit_open_completions()/edit_complete_live_prefix()
+  const char* hint = completions_get_hint(env->completions, idx, NULL);
+  ssize_t hintlen = ic_strlen(hint);
+  char last = (hintlen > 0 ? hint[hintlen - 1] : 0);
+
   bool changed = edit_complete(env, eb, idx);
   eb->list_count = 0;
   eb->list_selected = -1;
   eb->list_open = false;
+  sbuf_clear(eb->extra);
+  if (changed && hintlen > 0 && !ic_char_is_separator(&last, 1))
+    edit_insert_char(env, eb, ' ');
+  edit_refresh(env, eb);
   return changed;
 }
 
@@ -75,19 +89,30 @@ static bool edit_complete_live_prefix(ic_env_t* env, editor_t* eb) {
   return full_token;
 }
 
+static void edit_update_live_list(ic_env_t* env, editor_t* eb);
+
 // reveal the live completion list for the word at the cursor, or
 // complete it directly when there's only one candidate; shared by the
 // TAB/alt-? handling in edit_line() and ic_keyaction_open_completions().
 // An informational-only list (no real candidates, just a row added by
 // completions_add_info(), such as sdb's "<[Enter]> Execute this
 // command") is also worth opening, since it has something to show even
-// though there is nothing to complete.
-static void edit_open_completions(ic_env_t* env, editor_t* eb) {
-  if (eb->list_count == 1) {
+// though there is nothing to complete.  "force_list" asks to always
+// show the list instead of silently completing a single match, since
+// "?" (unlike TAB) means "show me what this could be".
+static void edit_open_completions(ic_env_t* env, editor_t* eb, bool force_list) {
+  // eb->list_count only reflects the current word if some earlier
+  // keystroke already ran edit_update_live_list() for it; on a
+  // session's very first TAB/'?' (or any time nothing has touched the
+  // live list yet) it is still its zero-initialized default, so
+  // refresh it here rather than trusting a possibly-stale count
+  edit_update_live_list(env, eb);
+
+  if (!force_list && eb->list_count == 1) {
     if (edit_complete_live_prefix(env, eb))
       edit_insert_char(env, eb, ' ');
   }
-  else if (eb->list_count > 1
+  else if (eb->list_count > 0
            || completions_count_info(env->completions) > 0) {
     eb->list_open = true;
     edit_refresh_hint(env, eb);
@@ -103,9 +128,23 @@ static void edit_complete_longest_prefix(ic_env_t* env, editor_t* eb ) {
   edit_completion_commit(eb, newpos);
 }
 
+// append caller-supplied text (a completion's display name or help
+// string) that is not itself bbcode markup; '[' and '\' need escaping
+// so bbcode_append() renders them literally instead of parsing them as
+// tag syntax or an escape lead-in.
+static void sbuf_append_escaped( stringbuf_t* sb, const char* s ) {
+  if (s == NULL) return;
+  for ( ; *s != 0; s++) {
+    if (*s == '[' || *s == '\\') {
+      sbuf_append_char(sb, '\\');
+    }
+    sbuf_append_char(sb, *s);
+  }
+}
+
 ic_private void sbuf_append_tagged( stringbuf_t* sb, const char* tag, const char* content ) {
-  sbuf_appendf(sb, "[%s]", tag);  
-  sbuf_append(sb,content);
+  sbuf_appendf(sb, "[%s]", tag);
+  sbuf_append_escaped(sb,content);
   sbuf_append(sb,"[/]");
 }
 
@@ -113,15 +152,16 @@ static void editor_append_completion(ic_env_t* env, editor_t* eb, ssize_t idx, s
   const char* help = NULL;
   const char* display = completions_get_display(env->completions, idx, &help);
   if (display == NULL) return;
+  bool pad_name = false;
   if (numbered) {
     sbuf_appendf(eb->extra, "[ic-info]%s%zd [/]", (selected ? (tty_is_utf8(env->tty) ? "\xE2\x86\x92" : "*") : " "), 1 + idx);
     width -= 3;
   }
   else if (env->complete_no_numbers) {
-    // plain two-space indent with the name padded to a fixed column,
-    // instead of the classic numbered-menu layout
+    // "  %-15s %s": two-space indent, then the name left-justified in
+    // a 15-char field (never truncated, just unpadded if longer)
     sbuf_append(eb->extra, "  ");
-    width = 15;
+    pad_name = true;
   }
 
   // when a row is selected and the whole-row-inverse style is on, the
@@ -135,12 +175,22 @@ static void editor_append_completion(ic_env_t* env, editor_t* eb, ssize_t idx, s
   if (selected) {
     sbuf_appendf(eb->extra, "[%s]", selected_style);
   }
-  sbuf_append(eb->extra, display);
+  sbuf_append_escaped(eb->extra, display);
   if (selected && !whole_row) { sbuf_appendf(eb->extra,"[/%s]", selected_style); }
   if (help != NULL) {
-    sbuf_append(eb->extra, "  ");
+    if (pad_name) {
+      ssize_t pad = 15 - ic_strlen(display);
+      while (pad > 0) {
+        sbuf_append_char(eb->extra, ' ');
+        pad -= 1;
+      }
+      sbuf_append_char(eb->extra, ' ');
+    }
+    else {
+      sbuf_append(eb->extra, "  ");
+    }
     if (whole_row)
-      sbuf_append(eb->extra, help);
+      sbuf_append_escaped(eb->extra, help);
     else
       sbuf_append_tagged(eb->extra, "ic-info", help );
   }
@@ -188,7 +238,13 @@ static void edit_update_live_list(ic_env_t* env, editor_t* eb) {
     const char* hint = completions_get_hint(env->completions, infocnt + eb->list_selected, &help);
     if (hint != NULL) {
       sbuf_replace(eb->hint, hint);
-      editor_append_hint_help(eb, help);
+      // the full list, when shown, already carries this help text on
+      // its own row, so the banner is only needed when there is no
+      // list to carry it
+      if (show_list)
+        sbuf_clear(eb->hint_help);
+      else
+        editor_append_hint_help(eb, help);
     }
   }
   else {
@@ -407,7 +463,12 @@ again:
     for(ssize_t i = 0; i < count; i++) {
       const char* display = completions_get_display(env->completions, i, NULL);
       if (display != NULL) {
-        bbcode_println(env->bbcode, display);
+        stringbuf_t* sb = sbuf_new(env->mem);
+        if (sb != NULL) {
+          sbuf_append_escaped(sb, display);
+          bbcode_println(env->bbcode, sbuf_string(sb));
+          sbuf_free(sb);
+        }
       }
     }
     if (count >= IC_MAX_COMPLETIONS_TO_SHOW) {

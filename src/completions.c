@@ -219,8 +219,13 @@ ic_private ssize_t completions_apply( completions_t* cms, ssize_t index, stringb
 static int completion_compare(const void* p1, const void* p2) {
   if (p1 == NULL || p2 == NULL) return 0;
   const completion_t* cm1 = (const completion_t*)p1;
-  const completion_t* cm2 = (const completion_t*)p2;  
-  return ic_stricmp(cm1->replacement, cm2->replacement);
+  const completion_t* cm2 = (const completion_t*)p2;
+  // ic_stricmp() orders by length first and only falls back to a
+  // lexicographic compare for equal-length strings, so it cannot be
+  // used here; compare the full strings case-insensitively instead
+  ssize_t len1 = ic_strlen(cm1->replacement);
+  ssize_t len2 = ic_strlen(cm2->replacement);
+  return ic_strnicmp(cm1->replacement, cm2->replacement, (len1 > len2 ? len1 : len2));
 }
 
 ic_private void completions_sort(completions_t* cms) {

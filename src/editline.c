@@ -61,6 +61,7 @@ static void edit_refresh(ic_env_t* env, editor_t* eb);
 static void edit_update_live_list(ic_env_t* env, editor_t* eb);      // defined in editline_completion.c
 static bool edit_complete_live_selected(ic_env_t* env, editor_t* eb); // defined in editline_completion.c
 static bool edit_complete_live_prefix(ic_env_t* env, editor_t* eb); // defined in editline_completion.c
+static void sbuf_append_escaped(stringbuf_t* sb, const char* s);    // defined in editline_completion.c
 
 ic_private char* ic_editline(ic_env_t* env, const char* prompt_text) {
   tty_start_raw(env->tty);
@@ -153,13 +154,15 @@ static void edit_get_prompt_width( ic_env_t* env, editor_t* eb, bool in_extra, s
 static ssize_t edit_get_rowcol( ic_env_t* env, editor_t* eb, rowcol_t* rc ) {
   ssize_t promptw, cpromptw;
   edit_get_prompt_width(env, eb, false, &promptw, &cpromptw);
-  return sbuf_get_rc_at_pos( eb->input, eb->termw, promptw, cpromptw, eb->pos, rc );
+  return sbuf_get_rc_at_pos( eb->input, eb->termw, promptw, cpromptw, eb->pos, rc,
+                              env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env) );
 }
 
 static void edit_set_pos_at_rowcol( ic_env_t* env, editor_t* eb, ssize_t row, ssize_t col ) {
   ssize_t promptw, cpromptw;
   edit_get_prompt_width(env, eb, false, &promptw, &cpromptw);
-  ssize_t pos = sbuf_get_pos_at_rc( eb->input, eb->termw, promptw, cpromptw, row, col );
+  ssize_t pos = sbuf_get_pos_at_rc( eb->input, eb->termw, promptw, cpromptw, row, col,
+                                    env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env) );
   if (pos < 0) return;
   eb->pos = pos;
   edit_refresh(env, eb);
@@ -208,8 +211,8 @@ typedef struct refresh_info_s {
 
 static bool edit_refresh_rows_iter(
     const char* s,
-    ssize_t row, ssize_t row_start, ssize_t row_len, 
-    ssize_t startw, bool is_wrap, const void* arg, void* res)
+    ssize_t row, ssize_t row_start, ssize_t row_len,
+    ssize_t startw, rowend_t wrap, const void* arg, void* res)
 {
   ic_unused(res); ic_unused(startw);
   const refresh_info_t* info = (const refresh_info_t*)(arg);
@@ -232,7 +235,7 @@ static bool edit_refresh_rows_iter(
 
   // write line ending
   if (row < info->last_row) {
-    if (is_wrap && tty_is_utf8(info->env->tty)) {       
+    if (wrap == IC_ROWEND_WRAP_CHAR && !info->env->no_wrap_marker && tty_is_utf8(info->env->tty)) {
       #ifndef __APPLE__
       bbcode_print( info->env->bbcode, "[ic-dim]\xE2\x86\x90");  // left arrow 
       #else
@@ -260,7 +263,11 @@ static void edit_refresh_rows(ic_env_t* env, editor_t* eb, stringbuf_t* input, a
   info.in_extra   = in_extra;
   info.first_row  = first_row;
   info.last_row   = last_row;
-  sbuf_for_each_row( input, eb->termw, promptw, cpromptw, &edit_refresh_rows_iter, &info, NULL);
+  // word-boundary wrapping only applies to the input line, not to extra
+  // content like the completion menu
+  sbuf_for_each_row( input, eb->termw, promptw, cpromptw,
+                      !in_extra && env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env),
+                      &edit_refresh_rows_iter, &info, NULL);
 }
 
 
@@ -303,11 +310,12 @@ static void edit_refresh(ic_env_t* env, editor_t* eb)
 
   // calculate rows and row/col position
   rowcol_t rc = { 0 };
-  const ssize_t rows_input = sbuf_get_rc_at_pos( eb->input, eb->termw, promptw, cpromptw, eb->pos, &rc );
+  const ssize_t rows_input = sbuf_get_rc_at_pos( eb->input, eb->termw, promptw, cpromptw, eb->pos, &rc,
+                                                  env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env) );
   rowcol_t rc_extra = { 0 };
   ssize_t rows_extra = 0;
-  if (extra != NULL) { 
-    rows_extra = sbuf_get_rc_at_pos( extra, eb->termw, 0, 0, 0 /*pos*/, &rc_extra ); 
+  if (extra != NULL) {
+    rows_extra = sbuf_get_rc_at_pos( extra, eb->termw, 0, 0, 0 /*pos*/, &rc_extra, false, NULL );
   }
   const ssize_t rows = rows_input + rows_extra; 
   debug_msg("edit: refresh: rows %zd, cursor: %zd,%zd (previous rows %zd, cursor row %zd)\n", rows, rc.row, rc.col, eb->cur_rows, eb->cur_row);
@@ -424,12 +432,13 @@ static bool edit_resize(ic_env_t* env, editor_t* eb ) {
     }
   }
   rowcol_t rc = { 0 };
-  const ssize_t rows_input = sbuf_get_wrapped_rc_at_pos( eb->input, eb->termw, newtermw, promptw, cpromptw, eb->pos, &rc );
+  const ssize_t rows_input = sbuf_get_wrapped_rc_at_pos( eb->input, eb->termw, newtermw, promptw, cpromptw, eb->pos, &rc,
+                                                          env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env) );
   rowcol_t rc_extra = { 0 };
   ssize_t rows_extra = 0;
   if (extra != NULL) {
-    rows_extra = sbuf_get_wrapped_rc_at_pos(extra, eb->termw, newtermw, 0, 0, 0 /*pos*/, &rc_extra);
-  }  
+    rows_extra = sbuf_get_wrapped_rc_at_pos(extra, eb->termw, newtermw, 0, 0, 0 /*pos*/, &rc_extra, false, NULL);
+  }
   ssize_t rows = rows_input + rows_extra;
   debug_msg("edit: resize: new rows: %zd, cursor row: %zd (previous: rows: %zd, cursor row %zd)\n", rows, rc.row, eb->cur_rows, eb->cur_row);
   
@@ -451,7 +460,7 @@ static void editor_append_hint_help(editor_t* eb, const char* help) {
   sbuf_clear(eb->hint_help);
   if (help != NULL) {
     sbuf_replace(eb->hint_help, "[ic-info]");
-    sbuf_append(eb->hint_help, help);
+    sbuf_append_escaped(eb->hint_help, help);
     sbuf_append(eb->hint_help, "[/ic-info]\n");
   }
 }
@@ -505,8 +514,10 @@ static void edit_refresh_hint(ic_env_t* env, editor_t* eb) {
     }
   }
 
-  if (env->hint_delay <= 0) {
-    // refresh with hint directly
+  if (env->hint_delay <= 0 || env->complete_live_list) {
+    // refresh with hint directly; the live list's rows are the primary
+    // feedback for the keypress, not a secondary ghost-text hint, so
+    // they are never subject to the hint delay
     edit_refresh(env, eb);
   }
 }
@@ -635,6 +646,9 @@ static void edit_backspace(ic_env_t* env, editor_t* eb) {
   if (eb->pos <= 0) return;
   editor_start_modify(eb);
   eb->pos = sbuf_delete_char_before(eb->input,eb->pos);
+  // an empty line has nothing left to complete, so close the live list
+  // rather than let it keep showing matches from before the edit
+  if (sbuf_len(eb->input) <= 0) eb->list_open = false;
   if (env->complete_live_list) edit_refresh_hint(env,eb); else edit_refresh(env,eb);
 }
 
@@ -642,6 +656,7 @@ static void edit_delete_char(ic_env_t* env, editor_t* eb) {
   if (eb->pos >= sbuf_len(eb->input)) return;
   editor_start_modify(eb);
   sbuf_delete_char_at(eb->input,eb->pos);
+  if (sbuf_len(eb->input) <= 0) eb->list_open = false;
   if (env->complete_live_list) edit_refresh_hint(env,eb); else edit_refresh(env,eb);
 }
 
@@ -650,7 +665,8 @@ static void edit_delete_all(ic_env_t* env, editor_t* eb) {
   editor_start_modify(eb);
   sbuf_clear(eb->input);
   eb->pos = 0;
-  edit_refresh(env,eb);
+  eb->list_open = false;
+  if (env->complete_live_list) edit_refresh_hint(env,eb); else edit_refresh(env,eb);
 }
 
 static void edit_delete_to_end_of_line(ic_env_t* env, editor_t* eb) { 
@@ -852,11 +868,14 @@ static bool edit_keyaction_replace(ic_env_t* env, void* closure, const char* tex
 }
 
 // backs ic_keyaction_open_completions(): defined in editline_completion.c
-static void edit_open_completions(ic_env_t* env, editor_t* eb);
+static void edit_open_completions(ic_env_t* env, editor_t* eb, bool force_list);
 
 static void edit_keyaction_open_completions(ic_env_t* env, void* closure) {
   editor_t* eb = (editor_t*)closure;
-  edit_open_completions(env, eb);
+  // a custom key binding invoking this is a deliberate "show me the
+  // completions" request, so always show the list, even for a single
+  // candidate
+  edit_open_completions(env, eb, true);
 }
 
 //-------------------------------------------------------------
@@ -896,9 +915,10 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
   eb.pos      = 0;
   eb.cur_rows = 1; 
   eb.cur_row  = 0; 
-  eb.modified = false;  
+  eb.modified = false;
   eb.prompt_text   = (prompt_text != NULL ? prompt_text : "");
-  eb.history_idx   = 0;  
+  eb.history_idx   = 0;
+  eb.list_selected = -1;  // no row selected until the user navigates the list
   editstate_init(&eb.undo);
   editstate_init(&eb.redo);
   if (eb.input==NULL || eb.extra==NULL || eb.hint==NULL || eb.hint_help==NULL) {
@@ -936,11 +956,10 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
         }
         c = tty_read(env->tty);
       }
-      else {
-        // clear the pending hint if we got input before the delay expired
-        sbuf_clear(eb.hint);
-        sbuf_clear(eb.hint_help);
-      }
+      // if input arrived before the delay expired, eb.hint is left as is;
+      // the unconditional clear below still runs, but only after had_hint
+      // has had a chance to see it, so a fast ENTER still completes a
+      // pending hint instead of submitting the unexpanded text
     }
     
     // update terminal in case of a resize
@@ -953,9 +972,10 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
     sbuf_clear(eb.hint);
     sbuf_clear(eb.hint_help);
 
-    // if the user tries to move into a hint with left-cursor, end, or
-    // enter, we complete it first; enter then falls through to the
-    // KEY_ENTER handling below so a single keystroke completes and submits
+    // if the user tries to move into a hint with left-cursor or end, we
+    // complete it first and keep editing; a hint is a single resolved
+    // candidate, never an ambiguous one, so on enter that same key both
+    // fills it in and submits the completed line
     if ((c == KEY_RIGHT || c == KEY_END || c == KEY_ENTER) && had_hint) {
       if (env->complete_live_list && eb.list_count > 0) {
         edit_complete_live_selected(env, &eb);
@@ -963,7 +983,8 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
       else {
         edit_generate_completions(env, &eb, true);
       }
-      if (c != KEY_ENTER) c = KEY_NONE;
+      if (c != KEY_ENTER)
+        c = KEY_NONE;
     }
 
     // a user key binding takes priority over all built-in handling of this key,
@@ -989,7 +1010,10 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
     // there are no candidates
     if (env->complete_live_list) {
       if (c == KEY_TAB || c == WITH_ALT('?')) {
-        edit_open_completions(env, &eb);
+        // alt-? is the library's "show completions" shortcut, so it
+        // always shows the list; plain TAB keeps completing a single
+        // match directly
+        edit_open_completions(env, &eb, c == WITH_ALT('?'));
         continue;
       }
       if (eb.list_open && eb.list_count > 1) {
@@ -1007,8 +1031,15 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
         }
       }
       if (env->complete_accept_on_space && c == ' ' && eb.list_count > 0) {
+        ssize_t prior_count = eb.list_count;
+
         if (edit_complete_live_prefix(env, &eb))
           edit_insert_char(env, &eb, ' ');
+        else if (prior_count > 1)
+          // several candidates share only what's already typed, so
+          // there's nothing to extend; show them instead of silently
+          // dropping the space the user just pressed
+          edit_open_completions(env, &eb, true);
         continue;
       }
     }
@@ -1098,11 +1129,12 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
         }
         break;
       case KEY_UP:
+      case WITH_ALT('p'):
         edit_cursor_row_up(env,&eb);
         break;
       case KEY_DOWN:
         edit_cursor_row_down(env,&eb);
-        break;                 
+        break;
       case KEY_HOME:
       case KEY_CTRL_A:
         edit_cursor_line_start(env,&eb);
@@ -1196,6 +1228,13 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
 
   // goto end
   eb.pos = sbuf_len(eb.input);
+
+  // the line is done, so any still-open live completion list (e.g. an
+  // informational-only list opened by a second TAB) must not survive
+  // into the final refresh below, or its rows are left on the terminal
+  // once this function returns
+  eb.list_open = false;
+  sbuf_clear(eb.extra);
 
   // refresh once more but without brace matching
   bool bm = env->no_bracematch;
