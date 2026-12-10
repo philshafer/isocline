@@ -190,6 +190,7 @@ static const named_key_t named_keys[] = {
     { "SPACE", "\x20", 1 },
     { "ENTER", "\x0D", 1 },
     { "TAB", "\x09", 1 },
+    { "ESC", "\x1B", 1 },
     { "BACKSPACE", "\x7F", 1 },
     { "UP", "\x1B[A", 3 },
     { "DOWN", "\x1B[B", 3 },
@@ -257,6 +258,17 @@ encode_key (const char *spec, unsigned char *out, size_t *outlen)
 }
 
 /*
+ * Set only for "livelist-preferred.keys" (see run_child_readline_loop()):
+ * makes jig_completer() add two extra candidates, "step" and "set", and
+ * mark "step" as preferred whenever the typed prefix is exactly "s" --
+ * mimicking sdb's own dc_min resolution (build/plans/sdb-completions.rst),
+ * where "step"'s dc_min=1 makes it the one ENTER/SPACE/TAB would actually
+ * pick even though "set" and every "show ..." command are also textual
+ * prefix matches of "s".
+ */
+static bool jig_dcmin_demo = false;
+
+/*
  * The fake completer used by every ".keys" test: a handful of fixed
  * "show ..." commands, matched against the whole current line (these
  * test scripts never need isocline's own word-splitting).
@@ -286,6 +298,12 @@ jig_completer (ic_completion_env_t *cenv, const char *prefix)
                                          delete_before, 0))
                 break;
         }
+    }
+
+    if (jig_dcmin_demo && strcmp(prefix, "s") == 0) {
+        ic_add_completion_prim(cenv, "step", NULL, NULL, delete_before, 0);
+        ic_add_completion_prim(cenv, "set", NULL, NULL, delete_before, 0);
+        ic_set_preferred_completion(cenv, "step");
     }
 }
 
@@ -326,9 +344,9 @@ jig_history_dump_action (ic_keyaction_env_t *kenv)
     long count = ic_history_count();
 
     ic_unused(kenv);
-    ic_printf("\n[history: count=%ld]\n", count);
+    ic_printf("\n\\[history: count=%ld]\n", count);
     for (long i = 0; i < count; i += 1)
-        ic_printf("[history: %ld: %s]\n", i, ic_history_get(i));
+        ic_printf("\\[history: %ld: %s]\n", i, ic_history_get(i));
 }
 
 /*
@@ -539,6 +557,8 @@ run_child_readline_loop (const char *path)
         ic_enable_completion_live_list(true);
         ic_enable_completion_accept_on_space(true);
     }
+    if (strncmp(base, "livelist-preferred", 18) == 0)
+        jig_dcmin_demo = true;
 
     for (;;) {
         char *line = ic_readline("jig> ");
