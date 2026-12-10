@@ -39,6 +39,7 @@ typedef struct editor_s {
   ssize_t       list_selected; // selected row in the live completion list, -1 when none is selected (editline_completion.c)
   ssize_t       list_count;   // number of rows in the live completion list, 0 when hidden
   bool          list_open;    // has tab/alt-? revealed the live completion list for the current word?
+  bool          list_expanded; // a repeat force_list press expanded the list toward a full screen
   ssize_t       history_idx;  // current index in the history
   editstate_t*  undo;         // undo buffer  
   editstate_t*  redo;         // redo buffer
@@ -964,7 +965,7 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
     
     // update terminal in case of a resize
     if (tty_term_resize_event(env->tty)) {
-      edit_resize(env,&eb);            
+      edit_resize(env,&eb);
     }
 
     // clear hint only after a potential resize (so resize row calculations are correct)
@@ -1033,7 +1034,15 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
       if (env->complete_accept_on_space && c == ' ' && eb.list_count > 0) {
         ssize_t prior_count = eb.list_count;
 
-        if (edit_complete_live_prefix(env, &eb))
+        if (eb.list_selected < 0 && edit_complete_live_selected(env, &eb)) {
+          // dc_min (sdb's case) resolves this word to a single command
+          // even though its name is only one of several textual-prefix
+          // matches; commit straight to it, same as a true single
+          // match -- edit_complete_live_selected() already appended
+          // the trailing space itself, so the user's own space is
+          // simply absorbed by the completion instead of self-inserting
+        }
+        else if (edit_complete_live_prefix(env, &eb))
           edit_insert_char(env, &eb, ' ');
         else if (prior_count > 1)
           // several candidates share only what's already typed, so
@@ -1066,9 +1075,26 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
       break; // STOP event quits with NULL
     }
     else if (c == KEY_ESC) {
-      if (eb.pos == 0 && editor_pos_is_at_end(&eb)) break;  // ESC on empty input returns with empty input
-      edit_delete_all(env,&eb);      // otherwise delete the current input
-      // edit_delete_line(env,&eb);  // otherwise delete the current line
+      if (eb.list_open) {
+        // close the completion overlay and show the command line as
+        // typed, instead of falling through to the empty-input-submits
+        // case below (which would otherwise make ESC on an empty line,
+        // the common case right after opening the list with "?",
+        // submit and re-run the previous command)
+        eb.list_open = false;
+        eb.list_selected = -1;
+        eb.list_count = 0;
+        eb.list_expanded = false;
+        sbuf_clear(eb.extra);
+        sbuf_clear(eb.hint);
+        sbuf_clear(eb.hint_help);
+        edit_refresh(env,&eb);
+      }
+      else if (eb.pos == 0 && editor_pos_is_at_end(&eb)) break;  // ESC on empty input returns with empty input
+      else {
+        edit_delete_all(env,&eb);      // otherwise delete the current input
+        // edit_delete_line(env,&eb);  // otherwise delete the current line
+      }
     }
     else if (c == KEY_BELL /* ^G */ || c == KEY_CTRL_C) {
       edit_delete_all(env,&eb);

@@ -529,6 +529,17 @@ bool ic_add_completion_prim( ic_completion_env_t* cenv, const char* completion,
 bool ic_add_completion_info( ic_completion_env_t* cenv, const char* display,
                                const char* help );
 
+/// Mark the (already-added, via `ic_add_completion_prim` or similar)
+/// candidate whose completion text equals `replacement` as the
+/// "preferred" one -- the single candidate a caller's own, stricter
+/// match resolved to, distinct from any explicit arrow-key selection in
+/// the live list.  When set, the live list enabled by
+/// `ic_enable_completion_live_list` uses it as the hint shown at the
+/// cursor (and as what TAB/space complete to) whenever nothing has been
+/// explicitly selected yet.  Has no effect on the classic completion
+/// menu.  Returns `false` only if `cenv` is NULL.
+bool ic_set_preferred_completion( ic_completion_env_t* cenv, const char* replacement );
+
 /// \}
 
 //--------------------------------------------------------------

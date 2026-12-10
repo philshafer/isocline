@@ -46,10 +46,16 @@ static bool edit_complete(ic_env_t* env, editor_t* eb, ssize_t idx) {
 // edit_generate_completions() this never falls into the blocking menu.
 // list_selected is a "real" (informational-row-excluded) index, so it is
 // offset by the informational row count to land on the matching array
-// entry; see completions_add_info().
+// entry; see completions_add_info().  When nothing has been explicitly
+// selected, falls back to the "preferred" candidate (if any) -- the one
+// a stricter match (dc_min, for sdb) resolved to -- so ENTER/TAB/SPACE
+// can commit to it even though it's only one of several textual-prefix
+// matches.
 static bool edit_complete_live_selected(ic_env_t* env, editor_t* eb) {
-  if (eb->list_count <= 0 || eb->list_selected < 0) return false;
-  ssize_t idx = completions_count_info(env->completions) + eb->list_selected;
+  ssize_t sel = (eb->list_selected >= 0 ? eb->list_selected
+                   : completions_get_preferred(env->completions));
+  if (eb->list_count <= 0 || sel < 0) return false;
+  ssize_t idx = completions_count_info(env->completions) + sel;
 
   // a single, explicitly selected candidate is always a complete, concrete
   // word -- never a still-ambiguous shared prefix -- so, unless it already
@@ -101,6 +107,12 @@ static void edit_update_live_list(ic_env_t* env, editor_t* eb);
 // show the list instead of silently completing a single match, since
 // "?" (unlike TAB) means "show me what this could be".
 static void edit_open_completions(ic_env_t* env, editor_t* eb, bool force_list) {
+  // a repeat force_list request (a second "?", or alt-?) while the list
+  // is already showing expands it to (nearly) a full screen; any other
+  // call (including a fresh force_list open) resets that back to the
+  // normal 1/3-screen cap
+  bool was_open = eb->list_open;
+
   // eb->list_count only reflects the current word if some earlier
   // keystroke already ran edit_update_live_list() for it; on a
   // session's very first TAB/'?' (or any time nothing has touched the
@@ -112,10 +124,30 @@ static void edit_open_completions(ic_env_t* env, editor_t* eb, bool force_list) 
     if (edit_complete_live_prefix(env, eb))
       edit_insert_char(env, eb, ' ');
   }
+  else if (!force_list && eb->list_selected < 0
+             && edit_complete_live_selected(env, eb)) {
+    // dc_min (sdb's case) resolves this word to a single command even
+    // though its name is only one of several textual-prefix matches;
+    // TAB commits straight to it, same as a true single match --
+    // edit_complete_live_selected() already appends the trailing
+    // space itself, same as it does for an explicit arrow selection
+  }
   else if (eb->list_count > 0
            || completions_count_info(env->completions) > 0) {
+    if (force_list && was_open)
+      eb->list_expanded = true;
+    else if (!was_open)
+      eb->list_expanded = false;
     eb->list_open = true;
-    edit_refresh_hint(env, eb);
+
+    // not edit_refresh_hint(): with a nonzero hint_delay it refreshes
+    // once *before* recomputing (to show the plain line while a
+    // hint's delay is pending) and once after -- fine when the two
+    // looks are nearly the same, but the first paint would flash the
+    // pre-expand (or pre-open) list here, which is exactly the look
+    // this expand/open is trying to replace
+    edit_update_live_list(env, eb);
+    edit_refresh(env, eb);
   }
   else {
     term_beep(env->term);
@@ -233,11 +265,25 @@ static void edit_update_live_list(ic_env_t* env, editor_t* eb) {
 
   const bool show_list = (eb->list_open && (count > 1 || infocnt > 0));
 
-  if (eb->list_selected >= 0) {
+  // nothing explicitly selected by arrow navigation: fall back to the
+  // "preferred" candidate (if any), the one a stricter match -- dc_min,
+  // for sdb -- resolved to.  It's still only an implicit pick, so a dim
+  // " ?" is appended when there's more than one real candidate, warning
+  // that this is what would run but isn't the only possibility.
+  ssize_t sel = eb->list_selected;
+  bool implicit = false;
+  if (sel < 0) {
+    sel = completions_get_preferred(env->completions);
+    implicit = (sel >= 0);
+  }
+
+  if (sel >= 0) {
     const char* help = NULL;
-    const char* hint = completions_get_hint(env->completions, infocnt + eb->list_selected, &help);
+    const char* hint = completions_get_hint(env->completions, infocnt + sel, &help);
     if (hint != NULL) {
       sbuf_replace(eb->hint, hint);
+      if (implicit && count > 1)
+        sbuf_append(eb->hint, " ?");
       // the full list, when shown, already carries this help text on
       // its own row, so the banner is only needed when there is no
       // list to carry it
@@ -267,21 +313,67 @@ static void edit_update_live_list(ic_env_t* env, editor_t* eb) {
   if (count <= 0)
     return;
 
+  // normally capped at 1/3 of the screen; a repeat "?" (or alt-tab)
+  // while already open asks for (nearly) a full screen instead -- the
+  // screen height minus the command line's own rows and the "Possible
+  // completions:" row above
   ssize_t termh = term_get_height(env->term);
-  ssize_t maxrows = termh / 3;
-  if (maxrows < 1) maxrows = 1;
-  ssize_t first = 0;
-  if (count > maxrows) {
-    ssize_t sel = (eb->list_selected < 0 ? 0 : eb->list_selected);
-    first = sel - maxrows + 1;
-    if (first < 0) first = 0;
-    if (first + maxrows > count) first = count - maxrows;
+  ssize_t maxrows;
+  if (eb->list_expanded) {
+    ssize_t cmdrows = (eb->cur_rows > 0 ? eb->cur_rows : 1);
+    maxrows = termh - cmdrows - 1;
   }
-  ssize_t last = (count > maxrows ? first + maxrows - 1 : count - 1);
+  else
+    maxrows = termh / 3;
+  if (maxrows < 1) maxrows = 1;
+
+  // when the window doesn't cover every candidate, a dim banner line
+  // takes the place of a real completion row at whichever end is
+  // hidden; find a window size/banner combination that agrees with
+  // itself (a banner changes how many real rows fit, which can in turn
+  // change whether a banner is still needed at that end)
+  ssize_t first = 0, last = count - 1;
+  bool need_top = false, need_bottom = false;
+  ssize_t anchor = (eb->list_selected < 0 ? 0 : eb->list_selected);
+
+  if (count > maxrows) {
+    for (int pass = 0; pass < 3; pass++) {
+      ssize_t rows = maxrows - (need_top ? 1 : 0) - (need_bottom ? 1 : 0);
+      if (rows < 1) rows = 1;
+
+      first = anchor - rows + 1;
+      if (first < 0) first = 0;
+      if (first + rows > count) first = count - rows;
+      if (first < 0) first = 0;
+      last = first + rows - 1;
+      if (last > count - 1) last = count - 1;
+
+      bool nt = (first > 0);
+      bool nb = (last < count - 1);
+      if (nt == need_top && nb == need_bottom)
+        break;
+      need_top = nt;
+      need_bottom = nb;
+    }
+  }
+
+  bool wrote = (infocnt > 0);
+
+  if (need_top) {
+    if (wrote) sbuf_append(eb->extra, "\n");
+    sbuf_append(eb->extra, "[ic-info]   (^^^ additional completions ^^^)[/]");
+    wrote = true;
+  }
 
   for (ssize_t i = first; i <= last; i++) {
-    if (i > first || infocnt > 0) sbuf_append(eb->extra, "\n");
+    if (wrote) sbuf_append(eb->extra, "\n");
     editor_append_completion(env, eb, infocnt + i, -1, false, i == eb->list_selected, "ic-selected");
+    wrote = true;
+  }
+
+  if (need_bottom) {
+    sbuf_append(eb->extra, "\n");
+    sbuf_append(eb->extra, "[ic-info]   (vvv additional completions vvv)[/]");
   }
 }
 

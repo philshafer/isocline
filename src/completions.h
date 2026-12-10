@@ -35,6 +35,8 @@ ic_private bool        completions_add(completions_t* cms , const char* replacem
 ic_private bool        completions_add_info(completions_t* cms, const char* display, const char* help);
 ic_private ssize_t     completions_count(completions_t* cms);
 ic_private ssize_t     completions_count_info(completions_t* cms);
+ic_private void        completions_set_preferred(completions_t* cms, const char* replacement);
+ic_private ssize_t     completions_get_preferred(completions_t* cms);
 ic_private ssize_t     completions_generate(struct ic_env_s* env, completions_t* cms , const char* input, ssize_t pos, ssize_t max);
 ic_private void        completions_sort(completions_t* cms);
 ic_private void        completions_set_completer(completions_t* cms, ic_completer_fun_t* completer, void* arg);

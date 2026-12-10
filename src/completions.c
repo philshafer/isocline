@@ -26,6 +26,7 @@ typedef struct completion_s {
   ssize_t     delete_before;
   ssize_t     delete_after;
   bool        informational; // a display-only row added by ic_add_completion_info(); see completions_add_info()
+  bool        preferred;      // the one candidate a caller marked via completions_set_preferred()
 } completion_t;
 
 struct completions_s {
@@ -114,6 +115,28 @@ ic_private ssize_t completions_count(completions_t* cms) {
 
 ic_private ssize_t completions_count_info(completions_t* cms) {
   return cms->info_count;
+}
+
+// mark the (at most one) candidate whose replacement matches exactly as
+// "preferred" -- a caller's way of saying "this is the one a secondary,
+// stricter match would resolve to", distinct from the live list's own
+// notion of an explicitly arrow-navigated selection.  Clears the flag on
+// every other entry, so there is never more than one.
+ic_private void completions_set_preferred(completions_t* cms, const char* replacement) {
+  for (ssize_t i = 0; i < cms->count; i++) {
+    completion_t* cm = cms->elems + i;
+    cm->preferred = (replacement != NULL && cm->replacement != NULL
+                       && strcmp(cm->replacement, replacement) == 0);
+  }
+}
+
+// the preferred candidate's real-candidate-relative index (matching the
+// numbering eb->list_selected uses, i.e. offset by info_count), or -1.
+ic_private ssize_t completions_get_preferred(completions_t* cms) {
+  for (ssize_t i = cms->info_count; i < cms->count; i++) {
+    if (cms->elems[i].preferred) return i - cms->info_count;
+  }
+  return -1;
 }
 
 static bool completions_contains(completions_t* cms, const char* replacement) {
@@ -351,6 +374,12 @@ ic_public bool ic_add_completion_prim(ic_completion_env_t* cenv, const char* rep
 ic_public bool ic_add_completion_info(ic_completion_env_t* cenv, const char* display, const char* help) {
   if (cenv == NULL) return false;
   return completions_add_info(cenv->env->completions, display, help);
+}
+
+ic_public bool ic_set_preferred_completion(ic_completion_env_t* cenv, const char* replacement) {
+  if (cenv == NULL) return false;
+  completions_set_preferred(cenv->env->completions, replacement);
+  return true;
 }
 
 static bool prim_add_completion(ic_env_t* env, void* funenv, const char* replacement, const char* display, const char* help, long delete_before, long delete_after) {
