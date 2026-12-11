@@ -1,0 +1,57 @@
+# livelist-select.keys -- regression test for the "?"-list TAB/SPACE
+# bug in build/plans/sdb-issues3.rst: after navigating to a candidate
+# with DOWN, TAB or SPACE should commit that explicitly selected
+# candidate (same as ENTER already does), not just silently redisplay
+# the list / fall through to prefix-extension.  Before the fix,
+# edit_open_completions()'s and the SPACE handler's
+# "eb->list_selected < 0" guard skipped edit_complete_live_selected()
+# whenever a row had been explicitly arrow-selected, so TAB re-showed
+# the unchanged list and SPACE fell through to
+# edit_complete_live_prefix() (a no-op here, since "bucket"/"chips"/
+# "me" share no further common prefix) or reopened the list -- in
+# both cases the keystroke appeared to do nothing but the selection
+# highlight.
+#
+# Typing "show fish " (with the trailing space) narrows to three
+# candidates -- "show fish and bucket", "show fish and chips", "show
+# fish and me" -- that share "and " as a further common prefix, so
+# accept-on-space's own prefix-extension (edit_complete_live_prefix(),
+# triggered by this same SPACE key) auto-extends the buffer to "show
+# fish and " before the test ever has to type "and" itself.  Nothing
+# is preferred among the three, so an unselected TAB only opens the
+# list -- the DOWN below is what explicitly selects a row.
+i 2
++ show fish
+#
+# Part 1: TAB commits the explicitly selected candidate (bucket, the
+# first alphabetically after one DOWN) and appends its own trailing
+# space, then ENTER submits it.
+k TAB
+w 20
+k DOWN
+w 20
+k TAB
+w 20
+k ENTER
+w 20
+#
+# Part 2: same, but via SPACE instead of TAB, selecting the second
+# ("chips") with two DOWNs.
++ show fish
+k TAB
+w 20
+k DOWN
+w 20
+k DOWN
+w 20
+k SPACE
+w 20
+k ENTER
+w 20
+#
+# Confirm what actually got committed, most-recent first: index 0
+# "show fish and chips " (part 2), index 1 "show fish and bucket "
+# (part 1).
+k C-X
+w 20
+q

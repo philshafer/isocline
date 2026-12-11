@@ -1,0 +1,35 @@
+# livelist-rows.keys -- regression test for build/plans/sdb-issues3.rst's
+# "?" live completion list toggles short/long and degrades on
+# down-arrow" bug.  jig.c's run_child_readline_loop() recognizes the
+# "livelist-rows" basename and jig_completer() adds 30 candidates
+# ("zz01".."zz30", see jig_many_candidates_demo) whenever the typed
+# prefix is exactly "z" -- enough to exceed the live list's window
+# size in the jig's fixed 24-row pty, so the "(^^^/vvv additional
+# completions ^^^/vvv)" banners and the expanded window size are
+# actually exercised.
+#
+# "z" matches all 30; alt-? opens the list at the normal 1/3-screen
+# cap, a second alt-? expands it toward a full screen.  Before the
+# fix, eb->cur_rows fed the *previous frame's combined* (input+list)
+# row count back into the next expanded-window size calculation,
+# collapsing and re-expanding the window on every subsequent
+# recompute; the fix (eb->cur_rows_input) keeps the window size
+# based only on the one-row input line, so it stays constant across
+# the DOWN presses below instead of oscillating.
+i 2
++ z
+k E-?
+w 20
+k E-?
+w 20
+k DOWN
+w 20
+k DOWN
+w 20
+k DOWN
+w 20
+k DOWN
+w 20
+k ESC
+w 250
+q

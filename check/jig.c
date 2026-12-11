@@ -269,6 +269,26 @@ encode_key (const char *spec, unsigned char *out, size_t *outlen)
 static bool jig_dcmin_demo = false;
 
 /*
+ * Set only for "wrap-indent.keys" (see run_child_readline_loop()):
+ * makes jig_completer() add two candidates, "report" and "reload",
+ * whenever the typed prefix is exactly "r" -- "report"'s help text is
+ * long enough to wrap within the completion list's name/help layout,
+ * exercising the hanging-indent/word-boundary wrap fix for "extra"
+ * (completion-list) content in build/isocline/src/editline.c.
+ */
+static bool jig_help_wrap_demo = false;
+
+/*
+ * Set only for "livelist-rows.keys" (see run_child_readline_loop()):
+ * makes jig_completer() add 30 candidates ("zz01".."zz30") whenever
+ * the typed prefix is exactly "z" -- enough to exceed the live list's
+ * expanded-window size in the jig's 24-row pty, exercising the
+ * maxrows feedback-loop fix (eb->cur_rows_input) in
+ * build/isocline/src/editline_completion.c's edit_update_live_list().
+ */
+static bool jig_many_candidates_demo = false;
+
+/*
  * The fake completer used by every ".keys" test: a handful of fixed
  * "show ..." commands, matched against the whole current line (these
  * test scripts never need isocline's own word-splitting).
@@ -304,6 +324,24 @@ jig_completer (ic_completion_env_t *cenv, const char *prefix)
         ic_add_completion_prim(cenv, "step", NULL, NULL, delete_before, 0);
         ic_add_completion_prim(cenv, "set", NULL, NULL, delete_before, 0);
         ic_set_preferred_completion(cenv, "step");
+    }
+
+    if (jig_help_wrap_demo && strcmp(prefix, "r") == 0) {
+        ic_add_completion_prim(cenv, "report", NULL,
+            "the full stack flamegraph profile output, written to the "
+            "given output file", delete_before, 0);
+        ic_add_completion_prim(cenv, "reload", NULL, NULL, delete_before, 0);
+    }
+
+    if (jig_many_candidates_demo && strcmp(prefix, "z") == 0) {
+        char name[8];
+
+        for (int i = 1; i <= 30; i += 1) {
+            snprintf(name, sizeof(name), "zz%02d", i);
+            if (!ic_add_completion_prim(cenv, name, NULL, NULL,
+                                         delete_before, 0))
+                break;
+        }
     }
 }
 
@@ -559,6 +597,22 @@ run_child_readline_loop (const char *path)
     }
     if (strncmp(base, "livelist-preferred", 18) == 0)
         jig_dcmin_demo = true;
+
+    /*
+     * "wrap-indent.keys" additionally turns on the two settings sdb
+     * itself always uses (ic_no_numbers(), ic_enable_wrap_word_boundary())
+     * so the completion-list help-text wrap/indent fix can be observed.
+     */
+    if (strncmp(base, "wrap-indent", 11) == 0) {
+        ic_enable_completion_live_list(true);
+        ic_no_numbers(true);
+        ic_enable_wrap_word_boundary(true);
+        jig_help_wrap_demo = true;
+    }
+    if (strncmp(base, "livelist-rows", 13) == 0) {
+        ic_enable_completion_live_list(true);
+        jig_many_candidates_demo = true;
+    }
 
     for (;;) {
         char *line = ic_readline("jig> ");

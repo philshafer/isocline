@@ -1,0 +1,18 @@
+# wrap-indent.keys -- regression test for build/plans/sdb-issues3.rst's
+# "Completion help text wraps mid-word with no hanging indent" bug.
+# jig.c's run_child_readline_loop() recognizes the "wrap-indent"
+# basename and turns on the same settings sdb itself always uses
+# (ic_no_numbers(), ic_enable_wrap_word_boundary()) plus the live list,
+# and jig_completer() adds a "report" candidate (see jig_help_wrap_demo)
+# whose help text is long enough to wrap within the fixed 80-column pty.
+#
+# "r" matches two candidates ("report", "reload"), so TAB opens the
+# live list rather than completing a single match.  "report"'s help
+# text wraps once; with the fix it breaks at the word boundary before
+# "given" and the continuation lines up under the help column (18
+# spaces in), instead of splitting "given" itself mid-word flush left.
+i 2
++ r
+k TAB
+w 20
+q
