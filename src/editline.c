@@ -6,6 +6,7 @@
 -----------------------------------------------------------------------------*/
 #include <stdio.h>
 #include <string.h>
+#include <signal.h>
 
 #include "common.h"
 #include "term.h"
@@ -31,6 +32,7 @@ typedef struct editor_s {
   stringbuf_t*  hint_help;    // help for a hint.
   ssize_t       pos;          // current cursor position in the input
   ssize_t       cur_rows;     // current used rows to display our content (including extra content)
+  ssize_t       cur_rows_input; // current used rows for the input line alone (excludes extra content)
   ssize_t       cur_row;      // current row that has the cursor (0 based, relative to the prompt)
   ssize_t       termw;
   bool          modified;     // has a modification happened? (used for history navigation for example)
@@ -140,7 +142,12 @@ static bool editor_pos_is_at_end(editor_t* eb ) {
 static void edit_get_prompt_width( ic_env_t* env, editor_t* eb, bool in_extra, ssize_t* promptw, ssize_t* cpromptw ) {
   if (in_extra) {
     *promptw = 0;
-    *cpromptw = 0;
+    // completion rows in "no numbers" mode use a fixed "  %-15s "
+    // name column (see editor_append_completion()); a wrapped help
+    // text continuation lines up under the help column instead of
+    // the left margin.  Other layouts (numbered, or no help column
+    // at all) have no fixed width to line up under.
+    *cpromptw = (env->complete_no_numbers ? 18 : 0);
   }
   else {
     // todo: cache prompt widths
@@ -155,14 +162,14 @@ static void edit_get_prompt_width( ic_env_t* env, editor_t* eb, bool in_extra, s
 static ssize_t edit_get_rowcol( ic_env_t* env, editor_t* eb, rowcol_t* rc ) {
   ssize_t promptw, cpromptw;
   edit_get_prompt_width(env, eb, false, &promptw, &cpromptw);
-  return sbuf_get_rc_at_pos( eb->input, eb->termw, promptw, cpromptw, eb->pos, rc,
+  return sbuf_get_rc_at_pos( eb->input, eb->termw, promptw, cpromptw, eb->pos, rc, false,
                               env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env) );
 }
 
 static void edit_set_pos_at_rowcol( ic_env_t* env, editor_t* eb, ssize_t row, ssize_t col ) {
   ssize_t promptw, cpromptw;
   edit_get_prompt_width(env, eb, false, &promptw, &cpromptw);
-  ssize_t pos = sbuf_get_pos_at_rc( eb->input, eb->termw, promptw, cpromptw, row, col,
+  ssize_t pos = sbuf_get_pos_at_rc( eb->input, eb->termw, promptw, cpromptw, row, col, false,
                                     env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env) );
   if (pos < 0) return;
   eb->pos = pos;
@@ -175,8 +182,17 @@ static bool edit_pos_is_at_row_end( ic_env_t* env, editor_t* eb ) {
   return rc.last_on_row;
 }
 
-static void edit_write_prompt( ic_env_t* env, editor_t* eb, ssize_t row, bool in_extra ) {
-  if (in_extra) return;
+static void edit_write_prompt( ic_env_t* env, editor_t* eb, ssize_t row, bool in_extra, ssize_t startw ) {
+  if (in_extra) {
+    // a wrapped continuation row of a completion's help text lines up
+    // under the fixed name column (startw is "cpromptw" there); a fresh
+    // row (a new candidate, or the very first row) starts at the left
+    // margin instead (startw is 0) -- see edit_get_prompt_width()
+    if (startw > 0) {
+      term_write_repeat(env->term, " ", startw);
+    }
+    return;
+  }
   bbcode_style_open(env->bbcode, "ic-prompt");
   if (row==0) {
     // regular prompt text    
@@ -215,16 +231,16 @@ static bool edit_refresh_rows_iter(
     ssize_t row, ssize_t row_start, ssize_t row_len,
     ssize_t startw, rowend_t wrap, const void* arg, void* res)
 {
-  ic_unused(res); ic_unused(startw);
+  ic_unused(res);
   const refresh_info_t* info = (const refresh_info_t*)(arg);
   term_t* term = info->env->term;
 
   // debug_msg("edit: line refresh: row %zd, len: %zd\n", row, row_len);
   if (row < info->first_row) return false;
   if (row > info->last_row)  return true; // should not occur
-  
+
   // term_clear_line(term);
-  edit_write_prompt(info->env, info->eb, row, info->in_extra);
+  edit_write_prompt(info->env, info->eb, row, info->in_extra, startw);
 
   //' write output
   if (info->attrs == NULL || (info->env->no_highlight && info->env->no_bracematch)) {
@@ -264,10 +280,8 @@ static void edit_refresh_rows(ic_env_t* env, editor_t* eb, stringbuf_t* input, a
   info.in_extra   = in_extra;
   info.first_row  = first_row;
   info.last_row   = last_row;
-  // word-boundary wrapping only applies to the input line, not to extra
-  // content like the completion menu
-  sbuf_for_each_row( input, eb->termw, promptw, cpromptw,
-                      !in_extra && env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env),
+  sbuf_for_each_row( input, eb->termw, promptw, cpromptw, in_extra,
+                      env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env),
                       &edit_refresh_rows_iter, &info, NULL);
 }
 
@@ -311,14 +325,17 @@ static void edit_refresh(ic_env_t* env, editor_t* eb)
 
   // calculate rows and row/col position
   rowcol_t rc = { 0 };
-  const ssize_t rows_input = sbuf_get_rc_at_pos( eb->input, eb->termw, promptw, cpromptw, eb->pos, &rc,
+  const ssize_t rows_input = sbuf_get_rc_at_pos( eb->input, eb->termw, promptw, cpromptw, eb->pos, &rc, false,
                                                   env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env) );
+  ssize_t promptw_extra, cpromptw_extra;
+  edit_get_prompt_width( env, eb, true, &promptw_extra, &cpromptw_extra );
   rowcol_t rc_extra = { 0 };
   ssize_t rows_extra = 0;
   if (extra != NULL) {
-    rows_extra = sbuf_get_rc_at_pos( extra, eb->termw, 0, 0, 0 /*pos*/, &rc_extra, false, NULL );
+    rows_extra = sbuf_get_rc_at_pos( extra, eb->termw, promptw_extra, cpromptw_extra, 0 /*pos*/, &rc_extra, true,
+                                      env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env) );
   }
-  const ssize_t rows = rows_input + rows_extra; 
+  const ssize_t rows = rows_input + rows_extra;
   debug_msg("edit: refresh: rows %zd, cursor: %zd,%zd (previous rows %zd, cursor row %zd)\n", rows, rc.row, rc.col, eb->cur_rows, eb->cur_row);
   
   // only render at most terminal height rows
@@ -346,7 +363,7 @@ static void edit_refresh(ic_env_t* env, editor_t* eb)
     assert(extra != NULL);
     const ssize_t first_rowx = (first_row > rows_input ? first_row - rows_input : 0);
     const ssize_t last_rowx = last_row - rows_input; assert(last_rowx >= 0);
-    edit_refresh_rows(env, eb, extra, eb->attrs_extra, 0, 0, true, first_rowx, last_rowx);
+    edit_refresh_rows(env, eb, extra, eb->attrs_extra, promptw_extra, cpromptw_extra, true, first_rowx, last_rowx);
   }
     
   // overwrite trailing rows we do not use anymore  
@@ -380,6 +397,7 @@ static void edit_refresh(ic_env_t* env, editor_t* eb)
 
   // update previous
   eb->cur_rows = rows;
+  eb->cur_rows_input = rows_input;
   eb->cur_row = rc.row;
 }
 
@@ -433,22 +451,26 @@ static bool edit_resize(ic_env_t* env, editor_t* eb ) {
     }
   }
   rowcol_t rc = { 0 };
-  const ssize_t rows_input = sbuf_get_wrapped_rc_at_pos( eb->input, eb->termw, newtermw, promptw, cpromptw, eb->pos, &rc,
+  const ssize_t rows_input = sbuf_get_wrapped_rc_at_pos( eb->input, eb->termw, newtermw, promptw, cpromptw, eb->pos, &rc, false,
                                                           env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env) );
+  ssize_t promptw_extra, cpromptw_extra;
+  edit_get_prompt_width( env, eb, true, &promptw_extra, &cpromptw_extra );
   rowcol_t rc_extra = { 0 };
   ssize_t rows_extra = 0;
   if (extra != NULL) {
-    rows_extra = sbuf_get_wrapped_rc_at_pos(extra, eb->termw, newtermw, 0, 0, 0 /*pos*/, &rc_extra, false, NULL);
+    rows_extra = sbuf_get_wrapped_rc_at_pos(extra, eb->termw, newtermw, promptw_extra, cpromptw_extra, 0 /*pos*/, &rc_extra, true,
+                                              env->wrap_word_boundary, ic_env_get_wrap_boundary_chars(env));
   }
   ssize_t rows = rows_input + rows_extra;
   debug_msg("edit: resize: new rows: %zd, cursor row: %zd (previous: rows: %zd, cursor row %zd)\n", rows, rc.row, eb->cur_rows, eb->cur_row);
-  
+
   // update the newly calculated row and rows
   eb->cur_row = rc.row;
+  eb->cur_rows_input = rows_input;
   if (rows > eb->cur_rows) {
     eb->cur_rows = rows;
   }
-  eb->termw = newtermw;     
+  eb->termw = newtermw;
   edit_refresh(env,eb); 
 
   // remove hint again
@@ -539,6 +561,27 @@ static void edit_redo_restore(ic_env_t* env, editor_t* eb) {
   editor_redo_restore(eb);
   edit_refresh(env,eb);
 }
+
+#ifdef SIGTSTP
+// suspend like any other foreground process: drop back to cooked
+// terminal mode, raise SIGTSTP on ourselves, and once the shell
+// resumes us with SIGCONT, re-enter raw mode and force a full
+// redraw -- we have no idea what, if anything, got written to the
+// screen while we were stopped
+static void edit_suspend(ic_env_t* env, editor_t* eb) {
+  if (env->tty == NULL) return; // no real tty (e.g. piped input)
+  tty_end_raw(env->tty);
+  raise(SIGTSTP);
+  tty_start_raw(env->tty);
+  edit_clear_screen(env, eb);
+}
+#else
+// no job control on this platform; keep the old undo/restore
+// behavior on ctrl+Z instead
+static void edit_suspend(ic_env_t* env, editor_t* eb) {
+  edit_undo_restore(env, eb);
+}
+#endif
 
 static void edit_cursor_left(ic_env_t* env, editor_t* eb) {
   ssize_t cwidth = 1;
@@ -914,7 +957,8 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
   eb.hint_help= sbuf_new(env->mem);
   eb.termw    = term_get_width(env->term);  
   eb.pos      = 0;
-  eb.cur_rows = 1; 
+  eb.cur_rows = 1;
+  eb.cur_rows_input = 1; 
   eb.cur_row  = 0; 
   eb.modified = false;
   eb.prompt_text   = (prompt_text != NULL ? prompt_text : "");
@@ -933,7 +977,7 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
   }
   
   // show prompt
-  edit_write_prompt(env, &eb, 0, false);   
+  edit_write_prompt(env, &eb, 0, false, 0);
 
   // always a history entry for the current input
   history_push(env->history, "");
@@ -1034,13 +1078,15 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
       if (env->complete_accept_on_space && c == ' ' && eb.list_count > 0) {
         ssize_t prior_count = eb.list_count;
 
-        if (eb.list_selected < 0 && edit_complete_live_selected(env, &eb)) {
-          // dc_min (sdb's case) resolves this word to a single command
-          // even though its name is only one of several textual-prefix
-          // matches; commit straight to it, same as a true single
-          // match -- edit_complete_live_selected() already appended
-          // the trailing space itself, so the user's own space is
-          // simply absorbed by the completion instead of self-inserting
+        if (edit_complete_live_selected(env, &eb)) {
+          // either the user explicitly arrowed down to this row, or
+          // (list_selected still -1) dc_min (sdb's case) resolved this
+          // word to a single command even though its name is only one
+          // of several textual-prefix matches; either way commit
+          // straight to it, same as a true single match --
+          // edit_complete_live_selected() already appended the
+          // trailing space itself, so the user's own space is simply
+          // absorbed by the completion instead of self-inserting
         }
         else if (edit_complete_live_prefix(env, &eb))
           edit_insert_char(env, &eb, ' ');
@@ -1130,6 +1176,8 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
         edit_clear_screen(env, &eb);
         break;
       case KEY_CTRL_Z:
+        edit_suspend(env, &eb);
+        break;
       case WITH_CTRL('_'):
         edit_undo_restore(env, &eb);
         break;

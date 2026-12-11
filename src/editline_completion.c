@@ -72,8 +72,9 @@ static bool edit_complete_live_selected(ic_env_t* env, editor_t* eb) {
   eb->list_open = false;
   sbuf_clear(eb->extra);
   if (changed && hintlen > 0 && !ic_char_is_separator(&last, 1))
-    edit_insert_char(env, eb, ' ');
-  edit_refresh(env, eb);
+    edit_insert_char(env, eb, ' ');  // already refreshes; avoid a second, redundant one
+  else
+    edit_refresh(env, eb);
   return changed;
 }
 
@@ -124,13 +125,13 @@ static void edit_open_completions(ic_env_t* env, editor_t* eb, bool force_list) 
     if (edit_complete_live_prefix(env, eb))
       edit_insert_char(env, eb, ' ');
   }
-  else if (!force_list && eb->list_selected < 0
-             && edit_complete_live_selected(env, eb)) {
-    // dc_min (sdb's case) resolves this word to a single command even
-    // though its name is only one of several textual-prefix matches;
-    // TAB commits straight to it, same as a true single match --
-    // edit_complete_live_selected() already appends the trailing
-    // space itself, same as it does for an explicit arrow selection
+  else if (!force_list && edit_complete_live_selected(env, eb)) {
+    // either the user already arrowed down to a row (list_selected
+    // >= 0), or (still -1) dc_min (sdb's case) resolved this word to
+    // a single command even though its name is only one of several
+    // textual-prefix matches; either way TAB commits straight to it,
+    // same as a true single match -- edit_complete_live_selected()
+    // already appends the trailing space itself
   }
   else if (eb->list_count > 0
            || completions_count_info(env->completions) > 0) {
@@ -320,7 +321,12 @@ static void edit_update_live_list(ic_env_t* env, editor_t* eb) {
   ssize_t termh = term_get_height(env->term);
   ssize_t maxrows;
   if (eb->list_expanded) {
-    ssize_t cmdrows = (eb->cur_rows > 0 ? eb->cur_rows : 1);
+    // cur_rows_input is the input line's own row count, not the
+    // combined total (which also includes this very list's previous
+    // size) -- using the combined total here would feed the list's
+    // own size back into its next size calculation, causing it to
+    // collapse and re-expand on alternating keystrokes
+    ssize_t cmdrows = (eb->cur_rows_input > 0 ? eb->cur_rows_input : 1);
     maxrows = termh - cmdrows - 1;
   }
   else
@@ -550,7 +556,7 @@ again:
     rowcol_t rc;
     edit_get_rowcol(env,eb,&rc);
     edit_clear(env,eb);
-    edit_write_prompt(env,eb,0,false);
+    edit_write_prompt(env,eb,0,false,0);
     term_writeln(env->term, "");
     for(ssize_t i = 0; i < count; i++) {
       const char* display = completions_get_display(env->completions, i, NULL);

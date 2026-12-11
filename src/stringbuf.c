@@ -332,8 +332,12 @@ static ssize_t str_find_ws_word_end( const char* s, ssize_t len, ssize_t pos) {
 // instead wraps at the last of "boundary_chars" seen in that row (eliding
 // it, the same way an explicit '\n' is elided), falling back to the
 // ordinary mid-word wrap when the row has no boundary character at all.
+// when "reset_on_newline" is set, a row starting right after an explicit
+// '\n' uses "promptw" (like row 0) instead of "cpromptw" -- for content
+// that is a sequence of independent paragraphs rather than one continued
+// block (see the comment on sbuf_for_each_row() in stringbuf.h).
 static ssize_t str_for_each_row( const char* s, ssize_t len, ssize_t termw, ssize_t promptw, ssize_t cpromptw,
-                                 bool word_boundary, const char* boundary_chars,
+                                 bool reset_on_newline, bool word_boundary, const char* boundary_chars,
                                  row_fun_t* fun, const void* arg, void* res )
 {
   if (s == NULL) s = "";
@@ -356,7 +360,9 @@ static ssize_t str_for_each_row( const char* s, ssize_t len, ssize_t termw, ssiz
     bool is_boundary = (word_boundary && next == 1 && boundary_chars != NULL
                          && strchr(boundary_chars, s[i]) != NULL);
 
-    startw = (rcount == 0 ? promptw : cpromptw);
+    bool at_para_start = (rstart == 0
+                          || (reset_on_newline && s[rstart - 1] == '\n'));
+    startw = (at_para_start ? promptw : cpromptw);
     ssize_t termcol = rcol + w + startw + 1 /* for the cursor */;
     if (termw != 0 && i != 0 && termcol >= termw) {
       // wrap
@@ -456,9 +462,9 @@ static bool str_get_current_pos_iter(
 }
 
 static ssize_t str_get_rc_at_pos(const char* s, ssize_t len, ssize_t termw, ssize_t promptw, ssize_t cpromptw, ssize_t pos, rowcol_t* rc,
-                                 bool word_boundary, const char* boundary_chars) {
+                                 bool reset_on_newline, bool word_boundary, const char* boundary_chars) {
   memset(rc, 0, sizeof(*rc));
-  ssize_t rows = str_for_each_row(s, len, termw, promptw, cpromptw, word_boundary, boundary_chars, &str_get_current_pos_iter, &pos, rc);
+  ssize_t rows = str_for_each_row(s, len, termw, promptw, cpromptw, reset_on_newline, word_boundary, boundary_chars, &str_get_current_pos_iter, &pos, rc);
   // debug_msg("edit: current pos: (%d, %d) %s %s\n", rc->row, rc->col, rc->first_on_row ? "first" : "", rc->last_on_row ? "last" : "");
   return rows;
 }
@@ -539,13 +545,13 @@ static bool str_get_current_wrapped_pos_iter(
 
 
 static ssize_t str_get_wrapped_rc_at_pos(const char* s, ssize_t len, ssize_t termw, ssize_t newtermw, ssize_t promptw, ssize_t cpromptw, ssize_t pos, rowcol_t* rc,
-                                         bool word_boundary, const char* boundary_chars) {
+                                         bool reset_on_newline, bool word_boundary, const char* boundary_chars) {
   wrapped_arg_t warg;
   warg.pos = pos;
   warg.newtermw = newtermw;
   wrowcol_t wrc;
   memset(&wrc,0,sizeof(wrc));
-  ssize_t rows = str_for_each_row(s, len, termw, promptw, cpromptw, word_boundary, boundary_chars, &str_get_current_wrapped_pos_iter, &warg, &wrc);
+  ssize_t rows = str_for_each_row(s, len, termw, promptw, cpromptw, reset_on_newline, word_boundary, boundary_chars, &str_get_current_wrapped_pos_iter, &warg, &wrc);
   debug_msg("edit: wrapped pos: (%zd,%zd) rows %zd %s %s, hrows: %zd\n", wrc.rc.row, wrc.rc.col, rows, wrc.rc.first_on_row ? "first" : "", wrc.rc.last_on_row ? "last" : "", wrc.hrows);
   *rc = wrc.rc;
   return (rows + wrc.hrows);
@@ -580,13 +586,13 @@ static bool str_set_pos_iter(
 }
 
 static ssize_t str_get_pos_at_rc(const char* s, ssize_t len, ssize_t termw, ssize_t promptw, ssize_t cpromptw, ssize_t row, ssize_t col /* without prompt */,
-                                 bool word_boundary, const char* boundary_chars) {
+                                 bool reset_on_newline, bool word_boundary, const char* boundary_chars) {
   rowcol_t rc;
   memset(&rc,0,ssizeof(rc));
   rc.row = row;
   rc.col = col;
   ssize_t pos = -1;
-  str_for_each_row(s,len,termw,promptw,cpromptw,word_boundary,boundary_chars,&str_set_pos_iter,&rc,&pos);
+  str_for_each_row(s,len,termw,promptw,cpromptw,reset_on_newline,word_boundary,boundary_chars,&str_set_pos_iter,&rc,&pos);
   return pos;
 }
 
@@ -897,25 +903,25 @@ ic_private ssize_t sbuf_find_ws_word_end( stringbuf_t* sbuf, ssize_t pos ) {
 
 // find row/col position
 ic_private ssize_t sbuf_get_pos_at_rc( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw, ssize_t row, ssize_t col,
-                                       bool word_boundary, const char* boundary_chars ) {
-  return str_get_pos_at_rc( sbuf->buf, sbuf->count, termw, promptw, cpromptw, row, col, word_boundary, boundary_chars);
+                                       bool reset_on_newline, bool word_boundary, const char* boundary_chars ) {
+  return str_get_pos_at_rc( sbuf->buf, sbuf->count, termw, promptw, cpromptw, row, col, reset_on_newline, word_boundary, boundary_chars);
 }
 
 // get row/col for a given position
 ic_private ssize_t sbuf_get_rc_at_pos( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw, ssize_t pos, rowcol_t* rc,
-                                       bool word_boundary, const char* boundary_chars ) {
-  return str_get_rc_at_pos( sbuf->buf, sbuf->count, termw, promptw, cpromptw, pos, rc, word_boundary, boundary_chars);
+                                       bool reset_on_newline, bool word_boundary, const char* boundary_chars ) {
+  return str_get_rc_at_pos( sbuf->buf, sbuf->count, termw, promptw, cpromptw, pos, rc, reset_on_newline, word_boundary, boundary_chars);
 }
 
 ic_private ssize_t sbuf_get_wrapped_rc_at_pos( stringbuf_t* sbuf, ssize_t termw, ssize_t newtermw, ssize_t promptw, ssize_t cpromptw, ssize_t pos, rowcol_t* rc,
-                                       bool word_boundary, const char* boundary_chars ) {
-  return str_get_wrapped_rc_at_pos( sbuf->buf, sbuf->count, termw, newtermw, promptw, cpromptw, pos, rc, word_boundary, boundary_chars);
+                                       bool reset_on_newline, bool word_boundary, const char* boundary_chars ) {
+  return str_get_wrapped_rc_at_pos( sbuf->buf, sbuf->count, termw, newtermw, promptw, cpromptw, pos, rc, reset_on_newline, word_boundary, boundary_chars);
 }
 
 ic_private ssize_t sbuf_for_each_row( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw,
-                                      bool word_boundary, const char* boundary_chars, row_fun_t* fun, void* arg, void* res ) {
+                                      bool reset_on_newline, bool word_boundary, const char* boundary_chars, row_fun_t* fun, void* arg, void* res ) {
   if (sbuf == NULL) return 0;
-  return str_for_each_row( sbuf->buf, sbuf->count, termw, promptw, cpromptw, word_boundary, boundary_chars, fun, arg, res);
+  return str_for_each_row( sbuf->buf, sbuf->count, termw, promptw, cpromptw, reset_on_newline, word_boundary, boundary_chars, fun, arg, res);
 }
 
 

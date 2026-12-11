@@ -97,15 +97,15 @@ typedef enum rowend_e {
 
 // find row/col position
 ic_private ssize_t sbuf_get_pos_at_rc( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw,
-                                       ssize_t row, ssize_t col,
+                                       ssize_t row, ssize_t col, bool reset_on_newline,
                                        bool word_boundary, const char* boundary_chars );
 // get row/col for a given position
 ic_private ssize_t sbuf_get_rc_at_pos( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw,
-                                       ssize_t pos, rowcol_t* rc,
+                                       ssize_t pos, rowcol_t* rc, bool reset_on_newline,
                                        bool word_boundary, const char* boundary_chars );
 
 ic_private ssize_t sbuf_get_wrapped_rc_at_pos( stringbuf_t* sbuf, ssize_t termw, ssize_t newtermw, ssize_t promptw, ssize_t cpromptw,
-                                       ssize_t pos, rowcol_t* rc,
+                                       ssize_t pos, rowcol_t* rc, bool reset_on_newline,
                                        bool word_boundary, const char* boundary_chars );
 
 // row iteration
@@ -114,8 +114,12 @@ typedef bool (row_fun_t)(const char* s,
                           ssize_t startw, // prompt width
                           rowend_t wrap, const void* arg, void* res);
 
+// when "reset_on_newline" is set, a row that starts right after an explicit
+// '\n' resets to "promptw" instead of "cpromptw" -- for content made of
+// independent paragraphs (e.g. the completion list) rather than one
+// continued, indented block (e.g. multi-line input)
 ic_private ssize_t sbuf_for_each_row( stringbuf_t* sbuf, ssize_t termw, ssize_t promptw, ssize_t cpromptw,
-                                      bool word_boundary, const char* boundary_chars,
+                                      bool reset_on_newline, bool word_boundary, const char* boundary_chars,
                                       row_fun_t* fun, void* arg, void* res );
 
 
