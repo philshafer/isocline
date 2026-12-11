@@ -49,15 +49,6 @@ typedef void (ic_keyaction_open_completions_fun_t)( ic_env_t *env,
         void *closure );
 
 /*
- * A key action's request to cancel the current input: clear it and
- * have the main edit loop stop and return it immediately, the same
- * way the built-in ctrl+C handling does.  "closure" is editline.c's
- * editor_t, opaque here just like "replace"'s and
- * "open_completions"'s.
- */
-typedef void (ic_keyaction_cancel_fun_t)( ic_env_t *env, void *closure );
-
-/*
  * The environment passed to a key action callback, mirroring
  * ic_completion_env_s: a snapshot of the current input/cursor plus
  * the bound arg.  "suppressed" points at the current editor's
@@ -66,8 +57,7 @@ typedef void (ic_keyaction_cancel_fun_t)( ic_env_t *env, void *closure );
  * let a callback edit the input the same way; see
  * ic_keyaction_replace().  "open_completions" lets a callback reveal
  * the live completion list the same way; see
- * ic_keyaction_open_completions().  "cancel" lets a callback abort
- * the input the same way; see ic_keyaction_cancel().
+ * ic_keyaction_open_completions().
  */
 struct ic_keyaction_env_s {
     ic_env_t    *env;
@@ -78,7 +68,6 @@ struct ic_keyaction_env_s {
     void        *closure;
     ic_keyaction_replace_fun_t *replace;
     ic_keyaction_open_completions_fun_t *open_completions;
-    ic_keyaction_cancel_fun_t *cancel;
 };
 
 #endif /* IC_KEYBIND_H */

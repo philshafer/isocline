@@ -194,12 +194,3 @@ ic_keyaction_open_completions (ic_keyaction_env_t *kenv)
 
     (*kenv->open_completions)(kenv->env, kenv->closure);
 }
-
-ic_public void
-ic_keyaction_cancel (ic_keyaction_env_t *kenv)
-{
-    if (kenv == NULL || kenv->cancel == NULL)
-        return;
-
-    (*kenv->cancel)(kenv->env, kenv->closure);
-}
