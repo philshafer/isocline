@@ -37,6 +37,7 @@ typedef struct editor_s {
   ssize_t       termw;
   bool          modified;     // has a modification happened? (used for history navigation for example)
   bool          disable_undo; // temporarily disable auto undo (for history search)
+  bool          canceled;     // a key action called ic_keyaction_cancel(): stop the edit loop and return
   bool          completions_suppressed; // completions dismissed for the current word (cleared at the next word boundary)
   ssize_t       list_selected; // selected row in the live completion list, -1 when none is selected (editline_completion.c)
   ssize_t       list_count;   // number of rows in the live completion list, 0 when hidden
@@ -922,6 +923,15 @@ static void edit_keyaction_open_completions(ic_env_t* env, void* closure) {
   edit_open_completions(env, eb, true);
 }
 
+// backs ic_keyaction_cancel(): clear the input and flag the main edit
+// loop to stop and return it, the same way the built-in ctrl+C
+// handling does
+static void edit_keyaction_cancel(ic_env_t* env, void* closure) {
+  editor_t* eb = (editor_t*)closure;
+  edit_delete_all(env, eb);
+  eb->canceled = true;
+}
+
 //-------------------------------------------------------------
 // Help
 //-------------------------------------------------------------
@@ -1046,7 +1056,9 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
       kenv.closure    = &eb;
       kenv.replace    = &edit_keyaction_replace;
       kenv.open_completions = &edit_keyaction_open_completions;
+      kenv.cancel     = &edit_keyaction_cancel;
       (*kaction)(&kenv);
+      if (eb.canceled) break;
       continue;
     }
 
@@ -1121,12 +1133,12 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
       break; // STOP event quits with NULL
     }
     else if (c == KEY_ESC) {
+      // ESC is a plain Meta prefix, not an editing command of its own:
+      // tty_esc.c already turns a fast ESC+key into Alt+key before
+      // this dispatch ever sees it, so a lone ESC (one that timed out
+      // waiting for a following key) does nothing here, except close
+      // the completion overlay if one happens to be open
       if (eb.list_open) {
-        // close the completion overlay and show the command line as
-        // typed, instead of falling through to the empty-input-submits
-        // case below (which would otherwise make ESC on an empty line,
-        // the common case right after opening the list with "?",
-        // submit and re-run the previous command)
         eb.list_open = false;
         eb.list_selected = -1;
         eb.list_count = 0;
@@ -1135,11 +1147,6 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
         sbuf_clear(eb.hint);
         sbuf_clear(eb.hint_help);
         edit_refresh(env,&eb);
-      }
-      else if (eb.pos == 0 && editor_pos_is_at_end(&eb)) break;  // ESC on empty input returns with empty input
-      else {
-        edit_delete_all(env,&eb);      // otherwise delete the current input
-        // edit_delete_line(env,&eb);  // otherwise delete the current line
       }
     }
     else if (c == KEY_BELL /* ^G */ || c == KEY_CTRL_C) {

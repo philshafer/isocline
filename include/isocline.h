@@ -606,6 +606,11 @@ bool ic_keyaction_replace( ic_keyaction_env_t* kenv, const char* text, long dele
 /// Does nothing if the live list isn't enabled.
 void ic_keyaction_open_completions( ic_keyaction_env_t* kenv );
 
+/// Cancel the current input from within a key action: clear it and
+/// stop editing immediately, the same as pressing ctrl+C.  Bind this
+/// to a key to make it a dedicated "abort" key.
+void ic_keyaction_cancel( ic_keyaction_env_t* kenv );
+
 /// \}
 
 //--------------------------------------------------------------
