@@ -1,0 +1,39 @@
+# livelist-abort.keys -- exercises sdb's own ctrl-G (slaxIoKeyAbort()
+# in libslax/slaxio.c): a full-line clear via ic_keyaction_replace(),
+# not the generic ic_keyaction_dismiss_completions() primitive that
+# keybind.keys already covers on ctrl-G.  jig.c rebinds ctrl-G to
+# jig_abort_action -- sdb's own handler, copied verbatim -- only for
+# this test file (gated by basename, see run_child_readline_loop()),
+# on top of the same "show ..." candidate set and live-list/
+# accept-on-space settings livelist.keys uses.
+#
+# Part 1 (ctrl-G clears an open completions list): "sh" matches every
+# "show ..." command; "-" forces the list open the same way alt-?
+# would.  ctrl-G then clears the whole line, and with it the list --
+# before the fix, edit_keyaction_replace() left the previously-open
+# list/hint stale, so it kept being redrawn unchanged after the clear.
++ sh
+-
+k C-G
+w 20
+#
+# Part 2 (ctrl-G followed by "?" works, instead of beeping): before
+# the fix, sdb's ctrl-G additionally called
+# ic_keyaction_dismiss_completions(), which only ever clears on the
+# next word boundary (a separator character) -- never on ctrl-G's own
+# full clear -- so it stayed stuck set and silently turned every
+# following force-open request into a beep
+# (edit_open_completions()'s final "else term_beep()" branch).
+# Retyping "sh" and forcing the list open again here (via "-") must
+# show the same list as part 1, not beep.
++ sh
+-
+#
+# No dismiss key here: ESC no longer has a meaning of its own (see
+# build/plans/sdb-issues3.rst), and ctrl-G in this file is rebound to
+# the full-line clear above, not a plain dismiss -- typing "ok"
+# straight onto "sh" proves the call is still live either way.
++ ok
+k ENTER
+w 20
+q

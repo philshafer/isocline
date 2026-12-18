@@ -11,7 +11,6 @@
 # text wraps once; with the fix it breaks at the word boundary before
 # "given" and the continuation lines up under the help column (18
 # spaces in), instead of splitting "given" itself mid-word flush left.
-i 2
 + r
 k TAB
 w 20

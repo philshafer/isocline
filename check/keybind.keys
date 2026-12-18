@@ -11,7 +11,6 @@
 # suppression flag it sets (ic_keyaction_dismiss_completions) is then
 # observed still set (ctrl-V), cleared by the next word boundary (a
 # space), and observed cleared (ctrl-V again).
-i 2
 + ab
 k C-G
 k C-V

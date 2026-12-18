@@ -13,7 +13,6 @@
 # Part 1 ("?"): inside an open quote, "?" self-inserts instead of
 # triggering completion, so quoted text isn't interrupted -- the line
 # ends up literally containing "?".
-i 2
 + "ab
 + ?
 k ENTER

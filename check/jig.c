@@ -50,6 +50,8 @@
 #include <termios.h>
 #include <util.h> /* openpty, login_tty (BSD/macOS) */
 
+static bool write_all (int fd, const unsigned char *buf, size_t len);
+
 /*
  * Output captured by the pty drain thread.  Rendered at the very end
  * using the "[%02x]\n" rule for every non-printable byte.
@@ -289,6 +291,18 @@ static bool jig_help_wrap_demo = false;
 static bool jig_many_candidates_demo = false;
 
 /*
+ * Set only for "livelist-single-forced.keys" (see
+ * run_child_readline_loop()): makes jig_completer() add a single
+ * candidate, "condition", with help text, whenever the typed prefix
+ * is exactly "co" -- mimicking sdb's own "condi?" resolving to its
+ * one "condition" command (build/plans/todo.rst's "completion during
+ * matching token" item): a word already narrowed to one match still
+ * needs force_list ("?"/alt-?) to display it, help text included,
+ * instead of silently completing or showing nothing.
+ */
+static bool jig_single_demo = false;
+
+/*
  * The fake completer used by every ".keys" test: a handful of fixed
  * "show ..." commands, matched against the whole current line (these
  * test scripts never need isocline's own word-splitting).
@@ -333,6 +347,11 @@ jig_completer (ic_completion_env_t *cenv, const char *prefix)
         ic_add_completion_prim(cenv, "reload", NULL, NULL, delete_before, 0);
     }
 
+    if (jig_single_demo && strcmp(prefix, "co") == 0) {
+        ic_add_completion_prim(cenv, "condition", NULL,
+            "set a breakpoint condition", delete_before, 0);
+    }
+
     if (jig_many_candidates_demo && strcmp(prefix, "z") == 0) {
         char name[8];
 
@@ -357,6 +376,24 @@ jig_dismiss_action (ic_keyaction_env_t *kenv)
     ic_keyaction_dismiss_completions(kenv);
     ic_printf("\n[dismiss: suppressed=%s]\n",
             ic_keyaction_completions_suppressed(kenv) ? "true" : "false");
+}
+
+/*
+ * Key-action test: sdb's own ctrl-G (slaxIoKeyAbort() in
+ * libslax/slaxio.c) -- a full-line clear via ic_keyaction_replace(),
+ * not ic_keyaction_dismiss_completions().  Bound in place of
+ * jig_dismiss_action only for "livelist-abort.keys" (see
+ * run_child_readline_loop()): keybind.keys already owns ctrl-G's
+ * generic dismiss-completions behavior and must keep seeing it.
+ */
+static void
+jig_abort_action (ic_keyaction_env_t *kenv)
+{
+    long cursor;
+    const char *input = ic_keyaction_input(kenv, &cursor);
+    long len = (long) strlen(input);
+
+    ic_keyaction_replace(kenv, "", cursor, len - cursor);
 }
 
 /*
@@ -567,6 +604,37 @@ jig_lastarg_action (ic_keyaction_env_t *kenv)
     }
 }
 
+/*
+ * Explicit completion-open sync point for ".keys" scripts: a script
+ * line starting with "-" sends JIG_SYNC_KEY instead of guessing how
+ * long a forced completion open (and its redraw) will take.  This
+ * action opens the list exactly as alt-? would, then reports back
+ * with a marker of its own -- never real terminal output -- so the
+ * parent can block for it instead of a timeout, then strip it back
+ * out of the capture before the output is rendered.  See
+ * sync_completions() in run_keys_test().
+ */
+#define JIG_SYNC_KEY 15 /* ctrl-O: unused by isocline or any other jig binding */
+#define JIG_SYNC_MARK "\x01JIG-SYNC\x01"
+#define JIG_SYNC_MARK_LEN (sizeof(JIG_SYNC_MARK) - 1)
+
+static void
+jig_sync_action (ic_keyaction_env_t *kenv)
+{
+    ic_keyaction_open_completions(kenv);
+
+    /*
+     * ic_printf() runs the marker through the bbcode/attr formatting
+     * pipeline, which is for styled text, not raw bytes, and does
+     * not deliver JIG_SYNC_MARK's control bytes unchanged.  Flush
+     * the redraw above through the normal path first, then write
+     * the marker straight to the pty ourselves so it arrives intact
+     * and strictly after that redraw.
+     */
+    ic_term_flush();
+    write_all(1, (const unsigned char *) JIG_SYNC_MARK, JIG_SYNC_MARK_LEN);
+}
+
 static void
 run_child_readline_loop (const char *path)
 {
@@ -574,6 +642,7 @@ run_child_readline_loop (const char *path)
     ic_set_default_completer(&jig_completer, NULL);
     ic_enable_transpose_gosling(true);
     ic_bind_key(7, &jig_dismiss_action, NULL);          /* ctrl-G */
+    ic_bind_key(JIG_SYNC_KEY, &jig_sync_action, NULL);  /* ctrl-O */
     ic_bind_key(22, &jig_check_suppressed_action, NULL); /* ctrl-V */
     ic_bind_key(24, &jig_history_dump_action, NULL);     /* ctrl-X */
     ic_bind_key('?', &jig_help_action, NULL);
@@ -613,6 +682,10 @@ run_child_readline_loop (const char *path)
         ic_enable_completion_live_list(true);
         jig_many_candidates_demo = true;
     }
+    if (strncmp(base, "livelist-abort", 14) == 0)
+        ic_bind_key(7, &jig_abort_action, NULL);         /* ctrl-G */
+    if (strncmp(base, "livelist-single-forced", 22) == 0)
+        jig_single_demo = true;
 
     for (;;) {
         char *line = ic_readline("jig> ");
@@ -681,6 +754,84 @@ write_all (int fd, const unsigned char *buf, size_t len)
 }
 
 /*
+ * Block until the child has written its first byte, instead of
+ * guessing how long fork()+exec of the readline loop takes.
+ * ic_readline() calls tty_start_raw() before its first edit_refresh()
+ * (the prompt draw), so this also confirms raw mode is active -- a
+ * script's first key would otherwise race that switch and land in
+ * the pty's still-canonical input queue, where the child never
+ * sees it.  "max_wait_ms" is a safety cap for a wedged child, not a
+ * value to tune.
+ */
+static bool
+wait_for_first_output (capture_t *cap, long max_wait_ms)
+{
+    const long step_ms = 1;
+    long waited = 0;
+
+    for (;;) {
+        pthread_mutex_lock(&cap->ca_lock);
+        size_t len = cap->ca_len;
+        pthread_mutex_unlock(&cap->ca_lock);
+
+        if (len > 0)
+            return true;
+
+        if (waited >= max_wait_ms)
+            return false;
+
+        usleep((unsigned int) (step_ms * 1000));
+        waited += step_ms;
+    }
+}
+
+/*
+ * Send JIG_SYNC_KEY and block for jig_sync_action()'s ack marker to
+ * land in the capture, instead of guessing how long the completion
+ * open and its redraw will take.  "max_wait_ms" is a safety cap for
+ * a wedged child, not a value to tune -- there is no race left to
+ * pace around once this returns.
+ */
+static bool
+sync_completions (int master_fd, capture_t *cap, long max_wait_ms)
+{
+    unsigned char req = JIG_SYNC_KEY;
+
+    if (!write_all(master_fd, &req, 1))
+        return false;
+
+    const long step_ms = 1;
+    long waited = 0;
+
+    for (;;) {
+        pthread_mutex_lock(&cap->ca_lock);
+
+        unsigned char *hit = (cap->ca_buf == NULL) ? NULL
+            : memmem(cap->ca_buf, cap->ca_len,
+                     JIG_SYNC_MARK, JIG_SYNC_MARK_LEN);
+
+        if (hit != NULL) {
+            size_t off = (size_t) (hit - cap->ca_buf);
+            size_t tail = cap->ca_len - off - JIG_SYNC_MARK_LEN;
+
+            memmove(hit, hit + JIG_SYNC_MARK_LEN, tail);
+            cap->ca_len -= JIG_SYNC_MARK_LEN;
+        }
+
+        pthread_mutex_unlock(&cap->ca_lock);
+
+        if (hit != NULL)
+            return true;
+
+        if (waited >= max_wait_ms)
+            return false;
+
+        usleep((unsigned int) (step_ms * 1000));
+        waited += step_ms;
+    }
+}
+
+/*
  * Open a 24x80 pty, fork a child that runs the readline loop against
  * it, then play a ".keys" script against the master side, using the
  * grammar confirmed in the plan:
@@ -688,7 +839,7 @@ write_all (int fd, const unsigned char *buf, size_t len)
  *   # comment       ignored
  *   k <keyspec>     send one key (ignored if no keyspec)
  *   + <text>        type text, quotes stripped (ignored if empty)
- *   i <ms>          set persistent inter-key delay (0 clears it)
+ *   -               ask the child to open completions, block for its ack
  *   w <ms>          one-shot wait, does not persist
  *   q               end the script now (EOF does the same)
  *
@@ -750,6 +901,9 @@ run_keys_test (const char *path)
     pthread_t drain_thread;
     pthread_create(&drain_thread, NULL, drain_thread_main, &darg);
 
+    if (!wait_for_first_output(&cap, 2000))
+        fprintf(stderr, "jig: %s: child produced no output to start\n", path);
+
     FILE *f = fopen(path, "r");
 
     if (f == NULL) {
@@ -757,7 +911,6 @@ run_keys_test (const char *path)
         return true;
     }
 
-    long delay_ms = 0; /* persistent "i" delay */
     char line[1024];
     bool stop = false;
 
@@ -793,12 +946,8 @@ run_keys_test (const char *path)
             size_t klen = 0;
 
             if (encode_key(value, kb, &klen)) {
-                if (!write_all(master_fd, kb, klen)) {
+                if (!write_all(master_fd, kb, klen))
                     stop = true;
-                    break;
-                }
-                if (delay_ms > 0)
-                    usleep((unsigned int) (delay_ms * 1000));
             } else {
                 fprintf(stderr, "jig: %s: unknown key spec: %s\n",
                         path, value);
@@ -819,20 +968,30 @@ run_keys_test (const char *path)
                 memcpy(text, value, tlen);
             }
 
+            /*
+             * One keystroke, one write(): each byte goes out on its
+             * own, with no pacing between them.  isocline's
+             * tty_readc_blocking() always reads exactly one byte per
+             * call, so the child still sees -- and redraws for --
+             * each character on its own no matter how closely the
+             * writes land; nothing here needs to wait for a redraw
+             * to settle.  A script that needs to check a completion
+             * state at a specific point uses an explicit "-" line
+             * instead of timing the typing itself.
+             */
             for (size_t i = 0; i < tlen; i++) {
                 if (!write_all(master_fd, (const unsigned char*) &text[i], 1)) {
                     stop = true;
                     break;
                 }
-                if (delay_ms > 0)
-                    usleep((unsigned int) (delay_ms * 1000));
             }
             break;
 
-        case 'i':
-            if (*value == 0)
-                break; /* no value: ignored */
-            delay_ms = atol(value);
+        case '-':
+            if (!sync_completions(master_fd, &cap, 2000)) {
+                fprintf(stderr, "jig: %s: sync_completions timed out\n", path);
+                stop = true;
+            }
             break;
 
         case 'w':

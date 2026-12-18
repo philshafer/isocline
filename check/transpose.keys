@@ -7,7 +7,6 @@
 # swaps the last two characters ("ab" -> "ba") instead of doing
 # nothing (the plain sbuf_swap_char() end-of-line guard).  Typing "c"
 # then gives "bac".
-i 2
 + ab
 k C-T
 + c

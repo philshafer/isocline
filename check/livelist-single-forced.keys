@@ -1,0 +1,26 @@
+# livelist-single-forced.keys -- exercises build/plans/todo.rst's
+# "completion during matching token" item: "?"/alt-? on a word that
+# already resolves to exactly one command (e.g. sdb's "condi?" ->
+# "condition") must still display that single completion with its
+# help text, not silently do nothing.  jig_completer() adds one such
+# candidate, "condition", with help text, whenever the typed prefix is
+# exactly "co" -- gated by basename to jig_single_demo, see
+# run_child_readline_loop() -- against the same live-list/
+# accept-on-space settings livelist.keys uses.
+#
+# Before the fix, edit_update_live_list()'s show_list rule was
+# "count > 1 || infocnt > 0" -- true only with two or more real
+# candidates or an informational row, so a single already-resolved
+# match (count == 1, no info row) never showed, regardless of
+# force_list.  "-" (forcing completions open the same way alt-?
+# would) here must show "condition" and its help text.
++ co
+-
+#
+# No dismiss key here: ESC no longer has a meaning of its own (see
+# build/plans/sdb-issues3.rst); typing "ok" straight onto "co" proves
+# the call is still live.
++ ok
+k ENTER
+w 20
+q

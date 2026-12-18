@@ -26,24 +26,17 @@ k TAB
 k ENTER
 w 20
 #
-# Part 3 (expand-on-second-force_list-press, then ESC closes without
-# submitting): on a fresh, empty prompt, alt-? forces the list open at
-# the normal 1/3-screen cap; a second, consecutive alt-? expands it
-# toward a full screen.  ESC then closes the list without submitting
-# the (still empty) line -- before the fix, ESC on an empty buffer
-# always submitted it outright, ending this same ic_readline() call;
-# typing normally afterward instead proves the call is still live.
-k E-?
-w 20
-k E-?
-w 20
-#
-# the wait here must clear tty's esc_initial_timeout (200ms on macOS)
-# or the "ok" below arrives while the reader is still deciding whether
-# the ESC starts a multi-byte sequence, and "o"+"k" get consumed as
-# one (unrelated) escape sequence instead of two plain keystrokes
-k ESC
-w 250
+# Part 3 (expand-on-second-force_list-press): on a fresh, empty
+# prompt, "-" forces the list open at the normal 1/3-screen cap the
+# same way alt-? would; a second, consecutive "-" expands it toward a
+# full screen (edit_open_completions() keys this off the list already
+# being open, not off which key asked -- see sync_completions() in
+# jig.c).  Typing normally afterward (no dismiss key first -- ESC no
+# longer has a meaning of its own, see build/plans/sdb-issues3.rst)
+# proves the call is still live and the list narrows away on its own
+# as "ok" stops matching anything.
+-
+-
 + ok
 k ENTER
 w 20

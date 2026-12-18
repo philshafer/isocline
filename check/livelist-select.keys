@@ -20,7 +20,6 @@
 # fish and " before the test ever has to type "and" itself.  Nothing
 # is preferred among the three, so an unselected TAB only opens the
 # list -- the DOWN below is what explicitly selects a row.
-i 2
 + show fish
 #
 # Part 1: TAB commits the explicitly selected candidate (bucket, the

@@ -12,7 +12,6 @@
 # "show" matches all nine fake candidates and none of them can be
 # extended beyond the shared "show " prefix, so pressing SPACE here
 # must reveal the full list rather than do nothing.
-i 2
 + show
 k SPACE
 w 20

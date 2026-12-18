@@ -14,7 +14,6 @@
 # Once issue #1 is fixed, this report will disappear and the test
 # becomes a plain regression guard -- re-accept the golden output at
 # that point.
-i 2
 + hello
 k ENTER
 w 50
