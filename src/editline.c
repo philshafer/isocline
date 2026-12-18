@@ -565,15 +565,30 @@ static void edit_redo_restore(ic_env_t* env, editor_t* eb) {
 #ifdef SIGTSTP
 // suspend like any other foreground process: drop back to cooked
 // terminal mode, raise SIGTSTP on ourselves, and once the shell
-// resumes us with SIGCONT, re-enter raw mode and force a full
-// redraw -- we have no idea what, if anything, got written to the
-// screen while we were stopped
+// resumes us with SIGCONT, re-enter raw mode and redraw -- we have
+// no idea what, if anything, got written to the screen while we
+// were stopped (job-control messages, a resize, ...), so rather
+// than clearing the whole screen: pick up any resize, move to
+// column 1 if we're not already there, erase anything stale below
+// that point, and treat it as a fresh prompt line
 static void edit_suspend(ic_env_t* env, editor_t* eb) {
   if (env->tty == NULL) return; // no real tty (e.g. piped input)
   tty_end_raw(env->tty);
   raise(SIGTSTP);
   tty_start_raw(env->tty);
-  edit_clear_screen(env, eb);
+
+  term_update_dim(env->term);
+  eb->termw = term_get_width(env->term);
+
+  ssize_t row = 0, col = 0;
+  if (term_get_cursor_pos_raw(env->term, &row, &col) && col != 1) {
+    term_writeln(env->term, "");
+  }
+  // debug_msg("edit: suspend: resumed at row %zd, col %zd, termw %zd\n", row, col, eb->termw);
+  term_clear_to_end_of_screen(env->term);
+  eb->cur_row  = 0;
+  eb->cur_rows = 0;
+  edit_refresh(env, eb);
 }
 #else
 // no job control on this platform; keep the old undo/restore
