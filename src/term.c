@@ -106,6 +106,10 @@ ic_private void term_clear_to_end_of_line(term_t* term) {
   term_write(term, IC_CSI "K");
 }
 
+ic_private void term_clear_to_end_of_screen(term_t* term) {
+  term_write(term, IC_CSI "J");
+}
+
 ic_private void term_start_of_line(term_t* term) {
   term_write( term, "\r" );
 }
@@ -573,6 +577,12 @@ static bool term_get_cursor_pos( term_t* term, ssize_t* row, ssize_t* col) {
   return true;
 }
 
+// no raw-mode toggling is involved on this console API, so this is
+// the same as term_get_cursor_pos
+ic_private bool term_get_cursor_pos_raw(term_t* term, ssize_t* row, ssize_t* col) {
+  return term_get_cursor_pos(term, row, col);
+}
+
 static void term_move_cursor_to( term_t* term, ssize_t row, ssize_t col ) {
   CONSOLE_SCREEN_BUFFER_INFO info;
   if (!GetConsoleScreenBufferInfo( term->hcon, &info )) return;
@@ -891,6 +901,17 @@ static bool term_get_cursor_pos( term_t* term, ssize_t* row, ssize_t* col)
   // send escape query
   char buf[128];
   if (!term_esc_query(term,"\x1B[6n",buf,128)) return false;
+  if (!ic_atoz2(buf,row,col)) return false;
+  return true;
+}
+
+// same query, but for a caller that is already in raw tty mode (e.g.
+// resuming from SIGTSTP): term_esc_query would toggle raw mode off
+// again on exit, undoing the caller's own tty_start_raw()
+ic_private bool term_get_cursor_pos_raw(term_t* term, ssize_t* row, ssize_t* col)
+{
+  char buf[128];
+  if (!term_esc_query_raw(term,"\x1B[6n",buf,128)) return false;
   if (!ic_atoz2(buf,row,col)) return false;
   return true;
 }
