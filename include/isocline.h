@@ -461,9 +461,13 @@ long ic_set_hint_delay(long delay_ms);
 bool ic_enable_highlight(bool enable);
 
 
-/// Set millisecond delay for reading escape sequences in order to distinguish
-/// a lone ESC from the start of a escape sequence. The defaults are 100ms and 10ms,
-/// but it may be increased if working with very slow terminals.
+/// Set millisecond delays used while reading escape sequences.
+/// \a initial_delay_ms bounds how long to wait for a terminal's answer to
+/// our own queries (such as the ansi16-color probe); \a followup_delay_ms
+/// bounds the gap between bytes already known to be part of one escape
+/// sequence (CSI/SS3/OSC). Neither affects ESC itself, which always blocks
+/// for a following key. The defaults are 100ms and 10ms, but either may be
+/// increased if working with very slow terminals.
 void ic_set_tty_esc_delay(long initial_delay_ms, long followup_delay_ms);
 
 /// Enable highlighting of matching braces (and error highlight unmatched braces).`

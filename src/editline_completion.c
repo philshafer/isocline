@@ -96,7 +96,7 @@ static bool edit_complete_live_prefix(ic_env_t* env, editor_t* eb) {
   return full_token;
 }
 
-static void edit_update_live_list(ic_env_t* env, editor_t* eb);
+static void edit_update_live_list(ic_env_t* env, editor_t* eb, bool force);
 
 // reveal the live completion list for the word at the cursor, or
 // complete it directly when there's only one candidate; shared by the
@@ -119,7 +119,7 @@ static void edit_open_completions(ic_env_t* env, editor_t* eb, bool force_list) 
   // session's very first TAB/'?' (or any time nothing has touched the
   // live list yet) it is still its zero-initialized default, so
   // refresh it here rather than trusting a possibly-stale count
-  edit_update_live_list(env, eb);
+  edit_update_live_list(env, eb, false);
 
   if (!force_list && eb->list_count == 1) {
     if (edit_complete_live_prefix(env, eb))
@@ -146,8 +146,14 @@ static void edit_open_completions(ic_env_t* env, editor_t* eb, bool force_list) 
     // hint's delay is pending) and once after -- fine when the two
     // looks are nearly the same, but the first paint would flash the
     // pre-expand (or pre-open) list here, which is exactly the look
-    // this expand/open is trying to replace
-    edit_update_live_list(env, eb);
+    // this expand/open is trying to replace.  "force" (plumbed through
+    // from force_list) is needed for a single, already-resolved match:
+    // reaching this branch at all with only one real candidate only
+    // happens via "?"/alt-? (TAB instead takes the branch above), and
+    // "?" means "show me what this could be" even when there's only
+    // one answer -- otherwise show_list's own "count > 1" rule would
+    // silently show nothing.
+    edit_update_live_list(env, eb, force_list);
     edit_refresh(env, eb);
   }
   else {
@@ -233,11 +239,18 @@ static void editor_append_completion(ic_env_t* env, editor_t* eb, ssize_t idx, s
 
 // recompute the live completion list for the current word and set eb->hint
 // to the selected candidate's remaining text; hides both when completions
-// are suppressed for this word (ic_keyaction_dismiss_completions())
-static void edit_update_live_list(ic_env_t* env, editor_t* eb) {
+// are suppressed for this word (ic_keyaction_dismiss_completions()) or when
+// there is nothing to complete -- in either case eb->hint/eb->hint_help are
+// cleared too, since otherwise whatever they held for the previous word
+// (e.g. a dim "[ic-info]...ambiguous pick" hint) would survive, unchanged,
+// into a frame for a word that has nothing to say about it.  "force" asks
+// to show even a single real candidate as a list (see edit_open_completions()).
+static void edit_update_live_list(ic_env_t* env, editor_t* eb, bool force) {
   if (eb->completions_suppressed) {
     eb->list_count = 0;
     eb->list_open = false;
+    sbuf_clear(eb->hint);
+    sbuf_clear(eb->hint_help);
     return;
   }
 
@@ -251,6 +264,8 @@ static void edit_update_live_list(ic_env_t* env, editor_t* eb) {
   if (count <= 0 && infocnt <= 0) {
     eb->list_count = 0;
     eb->list_open = false;
+    sbuf_clear(eb->hint);
+    sbuf_clear(eb->hint_help);
     return;
   }
   completions_sort(env->completions);
@@ -264,7 +279,7 @@ static void edit_update_live_list(ic_env_t* env, editor_t* eb) {
     eb->list_selected = -1;
   eb->list_count = count;
 
-  const bool show_list = (eb->list_open && (count > 1 || infocnt > 0));
+  const bool show_list = (eb->list_open && (count > 1 || infocnt > 0 || force));
 
   // nothing explicitly selected by arrow navigation: fall back to the
   // "preferred" candidate (if any), the one a stricter match -- dc_min,
@@ -512,11 +527,6 @@ again:
   else if (c == KEY_F1) {
     edit_show_help(env, eb);
     goto again;
-  }
-  else if (c == KEY_ESC) {
-    completions_clear(env->completions);
-    edit_refresh(env,eb);
-    c = 0; // ignore and return
   }
   else if (c == ' ') {
     // SPACE always completes to the current entry (defaulting to the

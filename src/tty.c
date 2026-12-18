@@ -47,7 +47,7 @@ struct tty_s {
   ssize_t   push_count;
   uint8_t   cpushbuf[TTY_PUSH_MAX]; // low level push back buffer for bytes
   ssize_t   cpush_count;
-  long      esc_initial_timeout;    // initial ms wait to see if ESC starts an escape sequence
+  long      esc_initial_timeout;    // ms wait for a terminal's answer to our own queries
   long      esc_timeout;            // follow up delay for characters in an escape sequence
   #if defined(_WIN32)
   HANDLE    hcon;                   // console input handle
@@ -165,7 +165,7 @@ ic_private bool tty_read_timeout(tty_t* tty, long timeout_ms, code_t* code)
 
   if (c == KEY_ESC) {
     // escape sequence?
-    *code = tty_read_esc(tty, tty->esc_initial_timeout, tty->esc_timeout);
+    *code = tty_read_esc(tty, tty->esc_timeout);
   }
   else if (c <= 0x7F) {
     // ascii

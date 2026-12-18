@@ -167,7 +167,10 @@ again:
   }
   sbuf_clear(eb->extra);
 
-  // Process commands
+  // Process commands.  KEY_ESC here is only ever the synthetic
+  // "no entry to search" value assigned above, never a real ESC
+  // keypress -- tty_read() cannot produce one any more (ESC always
+  // blocks for a following key now, see tty_read_esc()).
   if (c == KEY_ESC || c == KEY_BELL /* ^G */ || c == KEY_CTRL_C) {
     c = 0;  
     eb->disable_undo = false;

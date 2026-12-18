@@ -44,7 +44,7 @@ ic_private void   tty_set_esc_delay(tty_t* tty, long initial_delay_ms, long foll
 ic_private void   tty_cpush_char(tty_t* tty, uint8_t c);
 ic_private bool   tty_cpop(tty_t* tty, uint8_t* c);
 ic_private bool   tty_readc_noblock(tty_t* tty, uint8_t* c, long timeout_ms);
-ic_private code_t tty_read_esc(tty_t* tty, long esc_initial_timeout, long esc_timeout); // in tty_esc.c
+ic_private code_t tty_read_esc(tty_t* tty, long esc_timeout); // in tty_esc.c
 
 // used by term.c to read back ANSI escape responses
 ic_private bool   tty_read_esc_response(tty_t* tty, char esc_start, bool final_st, char* buf, ssize_t buflen );

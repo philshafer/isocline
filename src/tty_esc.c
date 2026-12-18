@@ -38,8 +38,7 @@ but that seems never used for key codes. If the number (vtcode or unicode) or th
 modifiers are not given, we assume these are '1'. 
 We then accept the following key sequences:
 
-  key ::= ESC                                              # lone ESC
-       |  ESC char                                         # Alt+char
+  key ::= ESC char                                         # Alt+char (ESC always blocks for char)
        |  ESC '[' special? vtcode  ';' modifiers '~'       # vt100 codes
        |  ESC '[' special? '1'     ';' modifiers [A-Z]     # xterm codes
        |  ESC 'O' special? '1'     ';' modifiers [A-Za-z]  # SS3 codes
@@ -358,12 +357,19 @@ static code_t tty_read_osc( tty_t* tty, uint8_t* ppeek, long esc_timeout ) {
   return KEY_NONE;
 }
 
-ic_private code_t tty_read_esc(tty_t* tty, long esc_initial_timeout, long esc_timeout) {
+ic_private code_t tty_read_esc(tty_t* tty, long esc_timeout) {
   code_t  mods = 0;
   uint8_t peek = 0;
-  
-  // lone ESC?
-  if (!tty_readc_noblock(tty, &peek, esc_initial_timeout)) return KEY_ESC;
+
+  /*
+   * ESC is always a Meta/Alt prefix now, with no timeout to guess
+   * whether it was typed alone.  On an ESC-as-Meta terminal, a lone
+   * ESC and the start of a deliberate ESC+key Meta chord are the
+   * same two bytes; the only difference is how long a human takes
+   * between them, which cannot be bounded in either direction, so
+   * block for the next byte instead of racing a clock against it.
+   */
+  if (!tty_readc_noblock(tty, &peek, -1)) return KEY_EVENT_STOP;
 
   // treat ESC ESC as Alt modifier (macOS sends ESC ESC [ [A-D] for alt-<cursor>)
   if (peek == KEY_ESC) {

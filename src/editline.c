@@ -61,7 +61,7 @@ typedef struct editor_s {
 //-------------------------------------------------------------
 static char* edit_line( ic_env_t* env, const char* prompt_text );  // defined at bottom
 static void edit_refresh(ic_env_t* env, editor_t* eb);
-static void edit_update_live_list(ic_env_t* env, editor_t* eb);      // defined in editline_completion.c
+static void edit_update_live_list(ic_env_t* env, editor_t* eb, bool force); // defined in editline_completion.c
 static bool edit_complete_live_selected(ic_env_t* env, editor_t* eb); // defined in editline_completion.c
 static bool edit_complete_live_prefix(ic_env_t* env, editor_t* eb); // defined in editline_completion.c
 static void sbuf_append_escaped(stringbuf_t* sb, const char* s);    // defined in editline_completion.c
@@ -498,7 +498,7 @@ static void edit_refresh_hint(ic_env_t* env, editor_t* eb) {
     
   // and see if we can construct a hint (displayed after a delay)
   if (env->complete_live_list) {
-    edit_update_live_list(env, eb);
+    edit_update_live_list(env, eb, false);
   }
   else {
     ssize_t count = completions_generate(env, env->completions, sbuf_string(eb->input), eb->pos, 2);
@@ -899,7 +899,14 @@ static void edit_insert_char(ic_env_t* env, editor_t* eb, char c) {
 
 // backs ic_keyaction_replace(): apply a key action's requested edit the
 // same way edit_complete() applies a completion, but from explicit
-// delete_before/delete_after counts rather than a completions_t entry
+// delete_before/delete_after counts rather than a completions_t entry.
+// Whatever live list or hint was showing was computed for the text
+// before this edit, so it is dropped rather than left to be redrawn,
+// unchanged, over the new text; unlike edit_insert_char()/friends this
+// does not recompute a fresh one via edit_refresh_hint(), since a key
+// action can replace the whole buffer (e.g. sdb's CTRL-G abort), and
+// recomputing immediately would show completions for an empty word --
+// every command sdb has -- right when the point is to clear the slate.
 static bool edit_keyaction_replace(ic_env_t* env, void* closure, const char* text, long delete_before, long delete_after) {
   editor_t* eb = (editor_t*)closure;
   editor_start_modify(eb);
@@ -907,6 +914,12 @@ static bool edit_keyaction_replace(ic_env_t* env, void* closure, const char* tex
   if (start < 0) start = 0;
   sbuf_delete_from_to(eb->input, start, eb->pos + delete_after);
   eb->pos = sbuf_insert_at(eb->input, text, start);
+  eb->list_open = false;
+  eb->list_count = 0;
+  eb->list_selected = -1;
+  sbuf_clear(eb->extra);
+  sbuf_clear(eb->hint);
+  sbuf_clear(eb->hint_help);
   edit_refresh(env, eb);
   return true;
 }
@@ -1130,23 +1143,6 @@ static char* edit_line( ic_env_t* env, const char* prompt_text )
     } 
     else if (c == KEY_EVENT_STOP) {
       break; // STOP event quits with NULL
-    }
-    else if (c == KEY_ESC) {
-      // ESC is a plain Meta prefix, not an editing command of its own:
-      // tty_esc.c already turns a fast ESC+key into Alt+key before
-      // this dispatch ever sees it, so a lone ESC (one that timed out
-      // waiting for a following key) does nothing here, except close
-      // the completion overlay if one happens to be open
-      if (eb.list_open) {
-        eb.list_open = false;
-        eb.list_selected = -1;
-        eb.list_count = 0;
-        eb.list_expanded = false;
-        sbuf_clear(eb.extra);
-        sbuf_clear(eb.hint);
-        sbuf_clear(eb.hint_help);
-        edit_refresh(env,&eb);
-      }
     }
     else if (c == KEY_BELL /* ^G */ || c == KEY_CTRL_C) {
       edit_delete_all(env,&eb);
